@@ -1,6 +1,9 @@
 // app/goals/page.tsx
+// ✅ v3.1 — 26 ธ.ค. 2569: ซ่อนเป้าหมายที่ตั้ง 0 วัน (ยังจะไม่ทำ) ออกจากทุกหมวด
+//    - กรอง uniqueGoals ด้วย Number(target_days) > 0 → แถว 0 วันหายทั้งแถว (กันสับสน)
+//    - หมวดที่ว่างหลังกรอง = ไม่แสดงการ์ดหมวดนั้น
+//    - ส่วนอื่นคงเดิมทั้งหมด: StarBackground, mascot, เป้าหมายหลัก, หมายเหตุ, หัวข้อพาสเทล
 'use client';
-
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { checkSession, getProfile, getWeeklyGoals } from '@/lib/supabase/queries';
@@ -35,7 +38,6 @@ export default function GoalsPage() {
   const [primaryGoalNote, setPrimaryGoalNote] = useState('');
   const [weeklyNote, setWeeklyNote] = useState('');
   const [loading, setLoading] = useState(true);
-
   const router = useRouter();
 
   useEffect(() => {
@@ -45,16 +47,13 @@ export default function GoalsPage() {
       return;
     }
     setUser(userData);
-
     const fetchData = async () => {
       try {
         const [profileData, goalsData] = await Promise.all([
           getProfile(userData.id),
           getWeeklyGoals(userData.id)
         ]);
-
         setProfile(profileData);
-
         // ✅ กรอง goals ไม่ให้ซ้ำ (ใช้ Map เพื่อเก็บ goal_name ที่ไม่ซ้ำ)
         const uniqueGoalsMap = new Map<string, WeeklyGoal>();
         goalsData.forEach((goal: WeeklyGoal) => {
@@ -62,39 +61,33 @@ export default function GoalsPage() {
             uniqueGoalsMap.set(goal.goal_name, goal);
           }
         });
-        
-        const uniqueGoals = Array.from(uniqueGoalsMap.values());
+        // ✅ v3.1: ซ่อนเป้าหมาย 0 วัน (ยังจะไม่ทำ) — กรองออกก่อนแยกหมวด
+        const uniqueGoals = Array.from(uniqueGoalsMap.values())
+          .filter((g) => Number(g.target_days) > 0);
         setWeeklyGoals(uniqueGoals);
-
         // ✅ โหลด primary goal จาก profile
         if (profileData?.primary_goal_code) {
           setPrimaryGoal(profileData.primary_goal_code);
         }
-
         // ✅ หา goal แรกที่มี notes (ไม่ใช่แค่ goal แรก)
-        const goalWithPrimaryNote = goalsData.find((g: WeeklyGoal) => 
+        const goalWithPrimaryNote = goalsData.find((g: WeeklyGoal) =>
           g.primary_goal_note && g.primary_goal_note.trim() !== ''
         );
-        
-        const goalWithWeeklyNote = goalsData.find((g: WeeklyGoal) => 
+        const goalWithWeeklyNote = goalsData.find((g: WeeklyGoal) =>
           g.weekly_goal_note && g.weekly_goal_note.trim() !== ''
         );
-
         if (goalWithPrimaryNote) {
           setPrimaryGoalNote(goalWithPrimaryNote.primary_goal_note || '');
         }
-
         if (goalWithWeeklyNote) {
           setWeeklyNote(goalWithWeeklyNote.weekly_goal_note || '');
         }
-
       } catch (error) {
         console.error('Error fetching data:', error);
       } finally {
         setLoading(false);
       }
     };
-
     fetchData();
   }, [router]);
 
@@ -106,27 +99,24 @@ export default function GoalsPage() {
     );
   }
 
-  // ✅ แยก goals ตามประเภท
-  const foodGoals = weeklyGoals.filter(g => 
+  // ✅ แยก goals ตามประเภท (เฉพาะที่ตั้ง > 0 วัน แล้ว)
+  const foodGoals = weeklyGoals.filter(g =>
     ['stop_sweet', 'reduce_rice', 'protein_vegetable', 'carb_control', 'protein_intake', 'water_intake'].includes(g.goal_name)
   );
-  
-  const exerciseGoals = weeklyGoals.filter(g => 
+  const exerciseGoals = weeklyGoals.filter(g =>
     ['exercise_walk', 'stretching', 'cardio', 'strengthening', 'hiit'].includes(g.goal_name)
   );
-  
-  const measurementGoals = weeklyGoals.filter(g => 
+  const measurementGoals = weeklyGoals.filter(g =>
     ['record_weight_sugar'].includes(g.goal_name)
   );
-  
-  const restGoals = weeklyGoals.filter(g => 
+  const restGoals = weeklyGoals.filter(g =>
     ['sleep'].includes(g.goal_name)
   );
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 via-sky-100 to-cyan-50 pb-20">
       <StarBackground />
-      
+
       {/* Header */}
       <div className="relative z-10 max-w-md mx-auto px-4 py-6">
         <div className="flex items-center justify-between mb-6">
@@ -135,8 +125,8 @@ export default function GoalsPage() {
             <div className="flex items-center gap-2 mt-1">
               <Trophy className="w-4 h-4 text-yellow-600" />
               <p className="text-sm font-semibold text-gray-700">
-                {profile?.pam_level === 'L4' ? 'Champion' : profile?.pam_level || 'L2'} 
-                {' • '} 
+                {profile?.pam_level === 'L4' ? 'Champion' : profile?.pam_level || 'L2'}
+                {' • '}
                 {profile?.zone || 'Green Zone'}
               </p>
             </div>
@@ -150,7 +140,6 @@ export default function GoalsPage() {
             <Trophy className="w-5 h-5 text-purple-600" />
             เป้าหมายหลัก 4 ประการ
           </h2>
-          
           <div className="space-y-3">
             {LONG_TERM_GOALS.map((goal) => {
               const isSelected = primaryGoal === goal.code;
@@ -205,7 +194,6 @@ export default function GoalsPage() {
               <span className="text-xl">🍚</span>
               <h2 className="text-base font-bold text-gray-800">เป้าหมายรายสัปดาห์ - อาหาร</h2>
             </div>
-            
             <div className="p-4 space-y-3">
               {foodGoals.map((goal) => (
                 <div key={goal.id} className="flex items-center justify-between p-3 rounded-xl border border-gray-200">
@@ -228,7 +216,6 @@ export default function GoalsPage() {
               <span className="text-xl">🧘</span>
               <h2 className="text-base font-bold text-gray-800">เป้าหมายรายสัปดาห์ - ออกกำลังกาย</h2>
             </div>
-            
             <div className="p-4 space-y-3">
               {exerciseGoals.map((goal) => (
                 <div key={goal.id} className="flex items-center justify-between p-3 rounded-xl border border-gray-200">
@@ -256,7 +243,6 @@ export default function GoalsPage() {
               <span className="text-xl">📊</span>
               <h2 className="text-base font-bold text-gray-800">เป้าหมายรายสัปดาห์ - วัดและบันทึก</h2>
             </div>
-            
             <div className="p-4 space-y-3">
               {measurementGoals.map((goal) => (
                 <div key={goal.id} className="flex items-center justify-between p-3 rounded-xl border border-gray-200">
@@ -279,7 +265,6 @@ export default function GoalsPage() {
               <span className="text-xl">🌙</span>
               <h2 className="text-base font-bold text-gray-800">เป้าหมายรายสัปดาห์ - พักผ่อน</h2>
             </div>
-            
             <div className="p-4 space-y-3">
               {restGoals.map((goal) => (
                 <div key={goal.id} className="flex items-center justify-between p-3 rounded-xl border border-gray-200">
@@ -304,7 +289,6 @@ export default function GoalsPage() {
             <p className="text-sm text-blue-700">{weeklyNote}</p>
           </div>
         )}
-
       </div>
     </div>
   );
