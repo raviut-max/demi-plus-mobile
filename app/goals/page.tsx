@@ -1,8 +1,9 @@
 // app/goals/page.tsx
-// ✅ v3.1 — 26 ธ.ค. 2569: ซ่อนเป้าหมายที่ตั้ง 0 วัน (ยังจะไม่ทำ) ออกจากทุกหมวด
-//    - กรอง uniqueGoals ด้วย Number(target_days) > 0 → แถว 0 วันหายทั้งแถว (กันสับสน)
-//    - หมวดที่ว่างหลังกรอง = ไม่แสดงการ์ดหมวดนั้น
-//    - ส่วนอื่นคงเดิมทั้งหมด: StarBackground, mascot, เป้าหมายหลัก, หมายเหตุ, หัวข้อพาสเทล
+// ✅ v3.2 — 26 ธ.ค. 2569: สีสดขึ้น + แชมเปี้ยน/กรีนโซน เป็นสีเขียว
+//    - Header: ป้าย "L4 Champion" และ "Green Zone" = เขียว gradient (zone อื่นสีตามโซน)
+//    - หัวข้อหมวด = gradient สดตัวอักษรขาว (เขียว/ฟ้า/ม่วง/ไวโอเลต)
+//    - pill วัน/สัปดาห์ = gradient ฟ้า-cyan + เงา · พื้นหลังไล่เฉดสดขึ้น
+//    - คง logic v3.1 ครบ: ซ่อนเป้าหมาย 0 วัน, notes, เป้าหมายหลัก, StarBackground
 'use client';
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
@@ -18,6 +19,35 @@ const LONG_TERM_GOALS = [
   { code: 'medication', name_th: 'ลดยาได้', description: 'ปรับลดหรือหยุดยาภายใต้การกำกับของแพทย์' },
   { code: 'remission', name_th: 'ภาวะเบาหวานสงบ', description: 'บรรลุ HbA1c < 6.5% โดยไม่ต้องใช้ยาต่อเนื่อง' },
 ];
+
+// ✅ v3.2: ป้ายระดับความพร้อม (L4 = เขียวสด Champion)
+const levelBadgeClass = (lvl?: string | null) => {
+  switch (lvl) {
+    case 'L4': return 'bg-gradient-to-r from-green-500 to-emerald-500 text-white shadow-sm';
+    case 'L3': return 'bg-gradient-to-r from-blue-500 to-sky-500 text-white shadow-sm';
+    case 'L2': return 'bg-gradient-to-r from-amber-400 to-yellow-500 text-white shadow-sm';
+    case 'L1': return 'bg-gradient-to-r from-red-500 to-rose-500 text-white shadow-sm';
+    default: return 'bg-gray-200 text-gray-600';
+  }
+};
+const levelLabel = (lvl?: string | null) => {
+  switch (lvl) {
+    case 'L4': return '🏆 L4 Champion';
+    case 'L3': return 'L3';
+    case 'L2': return 'L2';
+    case 'L1': return 'L1';
+    default: return lvl || 'L2';
+  }
+};
+// ✅ v3.2: ป้าย Zone (Green = เขียวสด)
+const zoneBadgeClass = (zone?: string | null) => {
+  switch (zone) {
+    case 'Green Zone': return 'bg-gradient-to-r from-green-500 to-emerald-500 text-white shadow-sm';
+    case 'Yellow Zone': return 'bg-gradient-to-r from-amber-400 to-yellow-500 text-white shadow-sm';
+    case 'Red Zone': return 'bg-gradient-to-r from-red-500 to-rose-500 text-white shadow-sm';
+    default: return 'bg-gray-200 text-gray-600';
+  }
+};
 
 interface WeeklyGoal {
   id: string;
@@ -93,7 +123,7 @@ export default function GoalsPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 via-sky-100 to-cyan-50">
+      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-sky-100 via-blue-50 to-cyan-100">
         <p className="text-gray-600">กำลังโหลด...</p>
       </div>
     );
@@ -113,8 +143,15 @@ export default function GoalsPage() {
     ['sleep'].includes(g.goal_name)
   );
 
+  // ✅ v3.2: pill วัน/สัปดาห์ แบบ gradient สด
+  const DaysPill = ({ days }: { days: number }) => (
+    <div className="bg-gradient-to-r from-blue-500 to-cyan-500 text-white text-xs font-bold px-3 py-1.5 rounded-full shadow-sm whitespace-nowrap">
+      {days} วัน/สัปดาห์
+    </div>
+  );
+
   return (
-    <div className="min-h-screen bg-gradient-to-br from-blue-50 via-sky-100 to-cyan-50 pb-20">
+    <div className="min-h-screen bg-gradient-to-br from-sky-100 via-blue-50 to-cyan-100 pb-20">
       <StarBackground />
 
       {/* Header */}
@@ -122,22 +159,25 @@ export default function GoalsPage() {
         <div className="flex items-center justify-between mb-6">
           <div>
             <h1 className="text-2xl font-bold text-gray-800">เป้าหมายของฉัน</h1>
-            <div className="flex items-center gap-2 mt-1">
-              <Trophy className="w-4 h-4 text-yellow-600" />
-              <p className="text-sm font-semibold text-gray-700">
-                {profile?.pam_level === 'L4' ? 'Champion' : profile?.pam_level || 'L2'}
-                {' • '}
+            {/* ✅ v3.2: ป้ายระดับ + Zone สีสด (Champion/Green = เขียว) */}
+            <div className="flex items-center gap-2 mt-2 flex-wrap">
+              <span className={`px-3 py-1 rounded-full text-xs font-bold ${levelBadgeClass(profile?.pam_level)}`}>
+                {levelLabel(profile?.pam_level)}
+              </span>
+              <span className={`px-3 py-1 rounded-full text-xs font-bold ${zoneBadgeClass(profile?.zone)}`}>
                 {profile?.zone || 'Green Zone'}
-              </p>
+              </span>
             </div>
           </div>
           <Image src="/images/mascot-main.png" alt="Mascot" width={56} height={56} className="object-contain" />
         </div>
 
         {/* ✅ เป้าหมายหลัก 4 ประการ */}
-        <div className="bg-white/80 backdrop-blur-sm rounded-2xl shadow-lg border border-white/50 p-4 mb-6">
+        <div className="bg-white/90 backdrop-blur-sm rounded-2xl shadow-lg border border-white/60 p-4 mb-6">
           <h2 className="text-lg font-bold text-gray-800 mb-4 flex items-center gap-2">
-            <Trophy className="w-5 h-5 text-purple-600" />
+            <span className="w-8 h-8 bg-gradient-to-br from-purple-500 to-fuchsia-500 rounded-lg flex items-center justify-center shadow-sm">
+              <Trophy className="w-4 h-4 text-white" />
+            </span>
             เป้าหมายหลัก 4 ประการ
           </h2>
           <div className="space-y-3">
@@ -148,8 +188,8 @@ export default function GoalsPage() {
                   key={goal.code}
                   className={`p-3 rounded-xl border-2 transition-all ${
                     isSelected
-                      ? 'border-purple-500 bg-purple-50'
-                      : 'border-gray-200 opacity-60'
+                      ? 'border-purple-400 bg-purple-100/70 shadow-sm'
+                      : 'border-gray-200 bg-white opacity-70'
                   }`}
                 >
                   <div className="flex items-start gap-3">
@@ -177,32 +217,29 @@ export default function GoalsPage() {
               );
             })}
           </div>
-
           {/* ✅ แสดงหมายเหตุเป้าหมายหลัก */}
           {primaryGoalNote && (
-            <div className="mt-4 p-3 bg-purple-50 border border-purple-200 rounded-lg">
+            <div className="mt-4 p-3 bg-purple-100/80 border border-purple-300 rounded-lg">
               <p className="text-xs font-semibold text-purple-900 mb-1">📝 หมายเหตุเป้าหมายหลัก:</p>
-              <p className="text-xs text-purple-700">{primaryGoalNote}</p>
+              <p className="text-xs text-purple-800">{primaryGoalNote}</p>
             </div>
           )}
         </div>
 
         {/* ✅ เป้าหมายรายสัปดาห์ - อาหาร */}
         {foodGoals.length > 0 && (
-          <div className="bg-white/80 backdrop-blur-sm rounded-2xl shadow-lg border border-white/50 overflow-hidden mb-6">
-            <div className="flex items-center gap-2 px-4 py-3 bg-[#ECFDF5]">
+          <div className="bg-white/90 backdrop-blur-sm rounded-2xl shadow-lg border border-white/60 overflow-hidden mb-6">
+            <div className="flex items-center gap-2 px-4 py-3 bg-gradient-to-r from-emerald-400 to-green-500">
               <span className="text-xl">🍚</span>
-              <h2 className="text-base font-bold text-gray-800">เป้าหมายรายสัปดาห์ - อาหาร</h2>
+              <h2 className="text-base font-bold text-white">เป้าหมายรายสัปดาห์ - อาหาร</h2>
             </div>
             <div className="p-4 space-y-3">
               {foodGoals.map((goal) => (
-                <div key={goal.id} className="flex items-center justify-between p-3 rounded-xl border border-gray-200">
+                <div key={goal.id} className="flex items-center justify-between p-3 rounded-xl border border-green-100 bg-white shadow-sm">
                   <div className="flex-1">
                     <p className="text-sm font-bold text-gray-800">{goal.goal_name_th}</p>
                   </div>
-                  <div className="bg-blue-500 text-white text-xs font-bold px-3 py-1.5 rounded-full">
-                    {goal.target_days} วัน/สัปดาห์
-                  </div>
+                  <DaysPill days={goal.target_days} />
                 </div>
               ))}
             </div>
@@ -211,24 +248,22 @@ export default function GoalsPage() {
 
         {/* ✅ เป้าหมายรายสัปดาห์ - ออกกำลังกาย */}
         {exerciseGoals.length > 0 && (
-          <div className="bg-white/80 backdrop-blur-sm rounded-2xl shadow-lg border border-white/50 overflow-hidden mb-6">
-            <div className="flex items-center gap-2 px-4 py-3 bg-[#EFF6FF]">
+          <div className="bg-white/90 backdrop-blur-sm rounded-2xl shadow-lg border border-white/60 overflow-hidden mb-6">
+            <div className="flex items-center gap-2 px-4 py-3 bg-gradient-to-r from-sky-400 to-blue-500">
               <span className="text-xl">🧘</span>
-              <h2 className="text-base font-bold text-gray-800">เป้าหมายรายสัปดาห์ - ออกกำลังกาย</h2>
+              <h2 className="text-base font-bold text-white">เป้าหมายรายสัปดาห์ - ออกกำลังกาย</h2>
             </div>
             <div className="p-4 space-y-3">
               {exerciseGoals.map((goal) => (
-                <div key={goal.id} className="flex items-center justify-between p-3 rounded-xl border border-gray-200">
+                <div key={goal.id} className="flex items-center justify-between p-3 rounded-xl border border-sky-100 bg-white shadow-sm">
                   <div className="flex-1">
                     <p className="text-sm font-bold text-gray-800">{goal.goal_name_th}</p>
                   </div>
                   <div className="flex items-center gap-2">
                     {goal.target_value && (
-                      <span className="text-xs text-gray-500">{goal.target_value} {goal.target_unit}</span>
+                      <span className="text-xs font-semibold text-sky-700">{goal.target_value} {goal.target_unit}</span>
                     )}
-                    <div className="bg-blue-500 text-white text-xs font-bold px-3 py-1.5 rounded-full">
-                      {goal.target_days} วัน/สัปดาห์
-                    </div>
+                    <DaysPill days={goal.target_days} />
                   </div>
                 </div>
               ))}
@@ -238,20 +273,18 @@ export default function GoalsPage() {
 
         {/* ✅ เป้าหมายรายสัปดาห์ - วัดและบันทึก */}
         {measurementGoals.length > 0 && (
-          <div className="bg-white/80 backdrop-blur-sm rounded-2xl shadow-lg border border-white/50 overflow-hidden mb-6">
-            <div className="flex items-center gap-2 px-4 py-3 bg-[#FDF4FF]">
+          <div className="bg-white/90 backdrop-blur-sm rounded-2xl shadow-lg border border-white/60 overflow-hidden mb-6">
+            <div className="flex items-center gap-2 px-4 py-3 bg-gradient-to-r from-fuchsia-400 to-purple-500">
               <span className="text-xl">📊</span>
-              <h2 className="text-base font-bold text-gray-800">เป้าหมายรายสัปดาห์ - วัดและบันทึก</h2>
+              <h2 className="text-base font-bold text-white">เป้าหมายรายสัปดาห์ - วัดและบันทึก</h2>
             </div>
             <div className="p-4 space-y-3">
               {measurementGoals.map((goal) => (
-                <div key={goal.id} className="flex items-center justify-between p-3 rounded-xl border border-gray-200">
+                <div key={goal.id} className="flex items-center justify-between p-3 rounded-xl border border-purple-100 bg-white shadow-sm">
                   <div className="flex-1">
                     <p className="text-sm font-bold text-gray-800">{goal.goal_name_th}</p>
                   </div>
-                  <div className="bg-blue-500 text-white text-xs font-bold px-3 py-1.5 rounded-full">
-                    {goal.target_days} วัน/สัปดาห์
-                  </div>
+                  <DaysPill days={goal.target_days} />
                 </div>
               ))}
             </div>
@@ -260,20 +293,18 @@ export default function GoalsPage() {
 
         {/* ✅ เป้าหมายรายสัปดาห์ - พักผ่อน */}
         {restGoals.length > 0 && (
-          <div className="bg-white/80 backdrop-blur-sm rounded-2xl shadow-lg border border-white/50 overflow-hidden mb-6">
-            <div className="flex items-center gap-2 px-4 py-3 bg-[#EDE9FE]">
+          <div className="bg-white/90 backdrop-blur-sm rounded-2xl shadow-lg border border-white/60 overflow-hidden mb-6">
+            <div className="flex items-center gap-2 px-4 py-3 bg-gradient-to-r from-violet-400 to-purple-500">
               <span className="text-xl">🌙</span>
-              <h2 className="text-base font-bold text-gray-800">เป้าหมายรายสัปดาห์ - พักผ่อน</h2>
+              <h2 className="text-base font-bold text-white">เป้าหมายรายสัปดาห์ - พักผ่อน</h2>
             </div>
             <div className="p-4 space-y-3">
               {restGoals.map((goal) => (
-                <div key={goal.id} className="flex items-center justify-between p-3 rounded-xl border border-gray-200">
+                <div key={goal.id} className="flex items-center justify-between p-3 rounded-xl border border-violet-100 bg-white shadow-sm">
                   <div className="flex-1">
                     <p className="text-sm font-bold text-gray-800">{goal.goal_name_th}</p>
                   </div>
-                  <div className="bg-blue-500 text-white text-xs font-bold px-3 py-1.5 rounded-full">
-                    {goal.target_days} วัน/สัปดาห์
-                  </div>
+                  <DaysPill days={goal.target_days} />
                 </div>
               ))}
             </div>
@@ -282,11 +313,11 @@ export default function GoalsPage() {
 
         {/* ✅ แสดงหมายเหตุรายสัปดาห์ */}
         {weeklyNote && (
-          <div className="bg-blue-50 border border-blue-200 rounded-xl p-4 mb-6">
-            <h3 className="text-sm font-bold text-blue-900 mb-2 flex items-center gap-2">
+          <div className="bg-sky-100/80 border border-sky-300 rounded-xl p-4 mb-6">
+            <h3 className="text-sm font-bold text-sky-900 mb-2 flex items-center gap-2">
               <span>📋</span> หมายเหตุรายสัปดาห์
             </h3>
-            <p className="text-sm text-blue-700">{weeklyNote}</p>
+            <p className="text-sm text-sky-800">{weeklyNote}</p>
           </div>
         )}
       </div>
