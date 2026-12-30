@@ -1,13 +1,13 @@
 // app/record/page.tsx
-// ✅ v2 — 30 ธ.ค. 2569: แก้ตรรกะตรวจเวลาออกกำลังกาย + ปุ่มบันทึกเวลาเต็มครั้งเดียว
-//    1. เดิมตรรกะกลับด้าน: กรอกเกินเป้ากลับแจ้ง "ยังขาด" → แก้เป็นเทียบค่าต่ำสุดของช่วง (เช่น 10-15 → ≥10 = ผ่าน)
-//       เกินค่าสูงสุด → "เกินเป้าหมาย ยอดเยี่ยม!" · ขาด → "ยังขาดอีก X นาที" (X = min - ที่ทำได้)
-//    2. เพิ่มปุ่ม one-tap: "ทำได้ตามเป้าหมาย — บันทึกเวลาเต็ม (max นาที)" ใน modal ออกกำลังกาย
-//    3. คงฟีเจอร์เดิมครบ: toggle, modal ความหวาน/น้ำหนัก/ออกกำลังกาย, หมายเหตุรายวัน, StarBackground
+// ✅ v3 — 30 ธ.ค. 2569: ปุ่ม "บันทึกกิจกรรมวันนี้" บันทึกจริงลง DB (batch ผ่าน API)
+//    - เดิมปุ่มล่างเป็นแค่ UI (setSaved) + toggle ยิง saveRecord ตรงซึ่งโดน RLS บล็อกเงียบ
+//    - ใหม่: toggle/modal ปรับสถานะในเครื่องก่อน → กดปุ่มล่างเพื่อยิง POST /api/records ครั้งเดียว
+//    - โหลดบันทึกวันนี้ผ่าน GET /api/records (service role ข้าม RLS)
+//    - คงฟีเจอร์เดิม: modal หวาน/น้ำหนัก/ออกกำลังกาย + ปุ่มเวลาเต็ม + หมายเหตุรายวัน
 'use client';
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { checkSession, getProfile, getActivities, saveRecord, getTodayRecords, saveDailyNote, getDailyNote } from '@/lib/supabase/queries';
+import { checkSession, getProfile, getActivities, saveDailyNote, getDailyNote } from '@/lib/supabase/queries';
 import { StarBackground } from '@/components/star-background';
 import Image from 'next/image';
 
@@ -37,10 +37,7 @@ interface Activity {
   target_minutes?: number | string;
 }
 
-// ============================================================
-// ✅ v2: แปลงเป้าหมายเป็นช่วง {min, max} — รองรับ "10-15", "15", 15, null
-//    - ถึงเป้า = ทำได้ >= min · เวลาเต็ม (ปุ่มลัด) = max
-// ============================================================
+// ✅ แปลงเป้าหมายเป็นช่วง {min, max} — รองรับ "10-15", "15", 15, null
 const parseTargetRange = (targetValue: string | number | null | undefined): { min: number; max: number } => {
   if (targetValue == null || targetValue === '') return { min: 30, max: 30 };
   const s = String(targetValue).trim();
@@ -59,6 +56,7 @@ export default function RecordPage() {
   const [profile, setProfile] = useState<any>(null);
   const [activities, setActivities] = useState<Activity[]>([]);
   const [saved, setSaved] = useState(false);
+  const [savingAll, setSavingAll] = useState(false);
   const [loading, setLoading] = useState(true);
   // Modal States
   const [showWeightForm, setShowWeightForm] = useState(false);
@@ -77,6 +75,7 @@ export default function RecordPage() {
   const [dailyNote, setDailyNote] = useState('');
   const [savingNote, setSavingNote] = useState(false);
   const router = useRouter();
+  const todayStr = new Date().toISOString().split('T')[0];
 
   useEffect(() => {
     const userData = checkSession();
@@ -89,27 +88,39 @@ export default function RecordPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [router]);
 
+  // ✅ v3: โหลดบันทึกวันนี้ผ่าน API (ข้าม RLS)
+  const fetchToday = async (userId: string): Promise<any[]> => {
+    try {
+      const res = await fetch(`/api/records?userId=${userId}&startDate=${todayStr}&endDate=${todayStr}`);
+      const data = await res.json();
+      return data.success ? (data.records || []) : [];
+    } catch (e) {
+      console.error('❌ [fetchToday]', e);
+      return [];
+    }
+  };
+
   const fetchData = async (userData: any) => {
     try {
       const profileData = await getProfile(userData.id);
       setProfile(profileData);
       const actualPamLevel = profileData?.pam_level || 'L2';
       const activitiesData = await getActivities(actualPamLevel);
-      const recordsData = await getTodayRecords(userData.id);
-      const activitiesWithRecords = activitiesData.map((activity: any) => {
-        const existingRecord = recordsData.find((r: any) => r.activity_id === activity.id);
+      const recordsData = await fetchToday(userData.id);
+      const mapped = activitiesData.map((activity: any) => {
+        const rec = recordsData.find((r: any) => r.activity_id === activity.id);
         return {
           ...activity,
-          is_completed: existingRecord?.is_completed ?? false,
-          record_id: existingRecord?.id,
-          weight: existingRecord?.weight,
-          blood_sugar: existingRecord?.blood_sugar,
-          sweet_type: existingRecord?.sweet_type ?? [],
-          exercise_minutes: existingRecord?.exercise_minutes,
+          is_completed: rec?.is_completed ?? false,
+          record_id: rec?.id,
+          weight: rec?.weight,
+          blood_sugar: rec?.blood_sugar,
+          sweet_type: rec?.sweet_type ?? [],
+          exercise_minutes: rec?.exercise_minutes,
           target_minutes: activity.activity_type === 'exercise' ? (activity.target_value || 30) : undefined,
         };
       });
-      setActivities(activitiesWithRecords);
+      setActivities(mapped);
       const noteData = await getDailyNote(userData.id);
       if (noteData?.note_text) {
         setDailyNote(noteData.note_text);
@@ -121,35 +132,47 @@ export default function RecordPage() {
     }
   };
 
+  // ✅ v3: ซิงค์สถานะจาก server หลังบันทึก
+  const refreshToday = async (userId: string) => {
+    const recs = await fetchToday(userId);
+    setActivities(prev => prev.map(a => {
+      const rec = recs.find((r: any) => r.activity_id === a.id);
+      return {
+        ...a,
+        is_completed: rec?.is_completed ?? false,
+        record_id: rec?.id,
+        weight: rec?.weight ?? a.weight,
+        blood_sugar: rec?.blood_sugar ?? a.blood_sugar,
+        sweet_type: rec?.sweet_type ?? a.sweet_type,
+        exercise_minutes: rec?.exercise_minutes ?? a.exercise_minutes,
+      };
+    }));
+  };
+
+  // ✅ v3: toggle = ปรับสถานะในเครื่องเท่านั้น (บันทึกจริงตอนกดปุ่มล่าง)
   const toggleActivity = async (id: string) => {
     if (!user) return;
     setActivities((prev) =>
       prev.map((a) => {
         if (a.id === id) {
           const newCompleted = !a.is_completed;
-          // น้ำหนักและน้ำตาล
+          // น้ำหนักและน้ำตาล → เปิดฟอร์ม
           if (a.activity_code === 'record_weight_sugar' && newCompleted) {
+            setWeight(a.weight?.toString() ?? '');
+            setBloodSugar(a.blood_sugar?.toString() ?? '');
             setShowWeightForm(true);
             return { ...a, is_completed: false };
           }
-          // ความหวาน
+          // ความหวาน → ติ๊ก OFF = เปิดฟอร์ม "วันนี้กินอะไรหวาน"
           if (a.activity_code === 'stop_sweet') {
             if (!newCompleted) {
+              setSelectedSweets(a.sweet_type ?? []);
               setShowSweetForm(true);
               return { ...a, is_completed: true };
             }
-            if (newCompleted && user) {
-              saveRecord({
-                user_id: user.id,
-                activity_id: id,
-                record_date: new Date().toISOString().split('T')[0],
-                is_completed: true,
-                sweet_type: [],
-              });
-              return { ...a, is_completed: true, sweet_type: [] };
-            }
+            return { ...a, is_completed: true, sweet_type: [] };
           }
-          // ออกกำลังกาย - เปิดฟอร์ม
+          // ออกกำลังกาย → เปิดฟอร์ม
           if (a.activity_type === 'exercise' && newCompleted) {
             setCurrentExerciseActivity(a);
             setSelectedExerciseType('');
@@ -157,15 +180,7 @@ export default function RecordPage() {
             setShowExerciseForm(true);
             return { ...a, is_completed: false };
           }
-          // กิจกรรมทั่วไป
-          if (user && newCompleted) {
-            saveRecord({
-              user_id: user.id,
-              activity_id: id,
-              record_date: new Date().toISOString().split('T')[0],
-              is_completed: true,
-            });
-          }
+          // กิจกรรมทั่วไป → สลับสถานะในเครื่อง
           return { ...a, is_completed: newCompleted };
         }
         return a;
@@ -178,25 +193,15 @@ export default function RecordPage() {
     setShowSweetForm(true);
   };
 
+  // ✅ v3: modal หวาน = ปรับสถานะในเครื่อง
   const handleSaveSweet = async () => {
     if (selectedSweets.length === 0 || !user) return;
     const sweetActivity = activities.find(a => a.activity_code === 'stop_sweet');
     if (!sweetActivity) return;
-    await saveRecord({
-      user_id: user.id,
-      activity_id: sweetActivity.id,
-      record_date: new Date().toISOString().split('T')[0],
-      is_completed: false,
-      sweet_type: selectedSweets,
-    });
-    setActivities((prev) =>
-      prev.map((a) =>
-        a.id === sweetActivity.id ? { ...a, is_completed: false, sweet_type: selectedSweets } : a
-      )
-    );
+    setActivities(prev => prev.map(a =>
+      a.id === sweetActivity.id ? { ...a, is_completed: false, sweet_type: selectedSweets } : a
+    ));
     setShowSweetForm(false);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
   };
 
   const handleOpenWeightForm = (activity: Activity) => {
@@ -205,55 +210,31 @@ export default function RecordPage() {
     setShowWeightForm(true);
   };
 
+  // ✅ v3: modal น้ำหนัก/น้ำตาล = ปรับสถานะในเครื่อง
   const handleSaveWeight = async () => {
     if (!weight || !bloodSugar || !user) return;
     const weightActivity = activities.find(a => a.activity_code === 'record_weight_sugar');
     if (!weightActivity) return;
-    await saveRecord({
-      user_id: user.id,
-      activity_id: weightActivity.id,
-      record_date: new Date().toISOString().split('T')[0],
-      is_completed: true,
-      weight: parseFloat(weight),
-      blood_sugar: parseFloat(bloodSugar),
-    });
-    setActivities((prev) =>
-      prev.map((a) =>
-        a.id === weightActivity.id
-          ? { ...a, is_completed: true, weight: parseFloat(weight), blood_sugar: parseFloat(bloodSugar) }
-          : a
-      )
-    );
+    setActivities(prev => prev.map(a =>
+      a.id === weightActivity.id
+        ? { ...a, is_completed: true, weight: parseFloat(weight), blood_sugar: parseFloat(bloodSugar) }
+        : a
+    ));
     setShowWeightForm(false);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
   };
 
-  // ============================================================
-  // ✅ v2: แกนกลางบันทึกออกกำลังกาย (รับนาทีตรงๆ) — ใช้ทั้งพิมพ์เองและปุ่มลัด
-  // ============================================================
+  // ✅ v3: บันทึกนาทีออกกำลังกายลง state ในเครื่อง
   const saveExerciseMinutes = async (activity: Activity, minutes: number) => {
     if (!user) return;
     setSavingExercise(true);
     try {
-      await saveRecord({
-        user_id: user.id,
-        activity_id: activity.id,
-        record_date: new Date().toISOString().split('T')[0],
-        is_completed: true,
-        exercise_minutes: minutes,
-      });
-      setActivities((prev) =>
-        prev.map((a) =>
-          a.id === activity.id ? { ...a, is_completed: true, exercise_minutes: minutes } : a
-        )
-      );
+      setActivities(prev => prev.map(a =>
+        a.id === activity.id ? { ...a, is_completed: true, exercise_minutes: minutes } : a
+      ));
       setShowExerciseForm(false);
       setSelectedExerciseType('');
       setExerciseMinutes('');
       setCurrentExerciseActivity(null);
-      setSaved(true);
-      setTimeout(() => setSaved(false), 2000);
     } finally {
       setSavingExercise(false);
     }
@@ -266,7 +247,6 @@ export default function RecordPage() {
     await saveExerciseMinutes(currentExerciseActivity, mins);
   };
 
-  // ✅ v2: ปุ่ม one-tap — ทำตามเป้า บันทึก "เวลาเต็ม" (max ของช่วง) ทันที
   const handleSaveExerciseFullTarget = async () => {
     if (!user || !currentExerciseActivity) return;
     const { max } = parseTargetRange(currentExerciseActivity.target_minutes);
@@ -279,12 +259,10 @@ export default function RecordPage() {
     try {
       await saveDailyNote({
         user_id: user.id,
-        note_date: new Date().toISOString().split('T')[0],
+        note_date: todayStr,
         note_text: dailyNote.trim(),
       });
       alert('✅ บันทึกหมายเหตุเรียบร้อยแล้ว');
-      setSaved(true);
-      setTimeout(() => setSaved(false), 2000);
     } catch (error) {
       console.error('Error saving daily note:', error);
       alert('เกิดข้อผิดพลาดในการบันทึกหมายเหตุ');
@@ -293,9 +271,39 @@ export default function RecordPage() {
     }
   };
 
-  const handleSave = () => {
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
+  // ============================================================
+  // ✅ v3: ปุ่มล่าง = บันทึกจริงทั้งชุด (batch) ผ่าน API
+  // ============================================================
+  const handleSave = async () => {
+    if (!user) return;
+    setSavingAll(true);
+    try {
+      const items = activities
+        .filter(a => a.is_completed === true || (a.activity_code === 'stop_sweet' && (a.sweet_type?.length || 0) > 0))
+        .map(a => ({
+          activity_id: a.id,
+          is_completed: a.is_completed === true,
+          exercise_minutes: a.exercise_minutes ?? null,
+          weight: a.weight ?? null,
+          blood_sugar: a.blood_sugar ?? null,
+          sweet_type: a.sweet_type ?? [],
+        }));
+      const res = await fetch('/api/records', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: user.id, recordDate: todayStr, items }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) throw new Error(data.error || 'บันทึกไม่สำเร็จ');
+      await refreshToday(user.id);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2000);
+    } catch (e: any) {
+      console.error('❌ [handleSave]', e);
+      alert(`❌ บันทึกไม่สำเร็จ\n\n${e?.message || 'เกิดข้อผิดพลาด'}`);
+    } finally {
+      setSavingAll(false);
+    }
   };
 
   const foodActivities = activities.filter((a) => a.activity_type === 'food');
@@ -433,14 +441,22 @@ export default function RecordPage() {
           </div>
         </div>
 
-        {/* Save Button */}
+        {/* ✅ v3: Save Button — บันทึกจริงทั้งชุด */}
         <div className="mt-8">
           <button
             onClick={handleSave}
-            className="w-full py-4 bg-gradient-to-r from-green-500 to-emerald-600 text-white font-bold rounded-xl hover:from-green-600 hover:to-emerald-700 transition-all"
+            disabled={savingAll}
+            className="w-full py-4 bg-gradient-to-r from-green-500 to-emerald-600 text-white font-bold rounded-xl hover:from-green-600 hover:to-emerald-700 transition-all disabled:opacity-50 flex items-center justify-center gap-2 shadow-lg"
           >
-            {saved ? 'บันทึกแล้ว! ✅' : 'บันทึกกิจกรรมวันนี้'}
+            {savingAll ? (
+              <><span className="animate-spin rounded-full h-5 w-5 border-b-2 border-white"></span> กำลังบันทึก...</>
+            ) : (
+              saved ? 'บันทึกแล้ว! ✅' : 'บันทึกกิจกรรมวันนี้'
+            )}
           </button>
+          <p className="text-[11px] text-gray-500 text-center mt-2">
+            ติ๊กกิจกรรม / กรอกแบบฟอร์มให้ครบ แล้วกดปุ่มนี้ครั้งเดียวเพื่อบันทึกทั้งวัน
+          </p>
         </div>
       </div>
 
@@ -552,19 +568,16 @@ export default function RecordPage() {
         </div>
       )}
 
-      {/* ✅ Exercise Form Modal — v2: ตรรกะเวลาถูกต้อง + ปุ่มบันทึกเวลาเต็ม */}
+      {/* Exercise Form Modal */}
       {showExerciseForm && currentExerciseActivity && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl p-6 w-full max-w-sm shadow-2xl max-h-[90vh] overflow-y-auto">
             <h2 className="text-lg font-bold text-gray-800 mb-2">🏃 บันทึกการออกกำลังกาย</h2>
-            {/* แสดงเป้าหมาย */}
             <div className="mb-4 p-3 bg-blue-50 border border-blue-200 rounded-lg">
               <p className="text-sm text-blue-800 font-semibold">
                 🎯 เป้าหมาย: <strong>{currentExerciseActivity.target_minutes || 30} นาที/วัน</strong>
               </p>
             </div>
-
-            {/* ✅ v2: ปุ่ม one-tap ทำตามเป้า = บันทึกเวลาเต็มทันที */}
             <button
               onClick={handleSaveExerciseFullTarget}
               disabled={savingExercise}
@@ -573,9 +586,7 @@ export default function RecordPage() {
               ✅ ทำเวลาได้ตามเป้าหมาย — บันทึกเวลาเต็ม ({parseTargetRange(currentExerciseActivity.target_minutes).max} นาที)
             </button>
             <p className="text-[11px] text-gray-400 -mt-2 mb-4 text-center">กดปุ่มด้านบนเพื่อบันทึกทันที หรือกรอกเวลาจริงด้านล่าง</p>
-
             <div className="space-y-4">
-              {/* สำหรับ L2/L3: แสดงเลือกประเภทการออกกำลังกาย */}
               {profile?.pam_level !== 'L4' && (
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-2">เลือกประเภทการออกกำลังกาย</label>
@@ -607,7 +618,6 @@ export default function RecordPage() {
                   </div>
                 </div>
               )}
-              {/* กรอกเวลาออกกำลังกาย */}
               <div>
                 <label className="block text-sm font-semibold text-gray-700 mb-2">⏱️ เวลาออกกำลังกาย (นาที)</label>
                 <input
@@ -621,7 +631,6 @@ export default function RecordPage() {
                   step="1"
                   autoFocus
                 />
-                {/* ✅ v2: สถานะเทียบเป้า — ใช้ min ของช่วง (เกิน max ก็ถือว่าผ่าน) */}
                 {exerciseMinutes && (() => {
                   const mins = parseInt(exerciseMinutes);
                   if (isNaN(mins)) return null;
@@ -692,12 +701,10 @@ function ActivitySection({
 }) {
   return (
     <div className="bg-white/80 backdrop-blur-sm rounded-2xl shadow-lg border border-white/50 overflow-hidden">
-      {/* Header */}
       <div className={`flex items-center gap-2 px-4 py-3 ${headerBg}`}>
         <span className="text-xl" role="img" aria-label={title}>{icon}</span>
         <h2 className="text-base font-bold text-gray-800">{title}</h2>
       </div>
-      {/* Activities */}
       <div className="p-4 space-y-2">
         {activities.map((activity) => (
           <div key={activity.id} className="flex items-center justify-between px-4 py-4 border-b border-gray-100 last:border-b-0">
@@ -711,13 +718,11 @@ function ActivitySection({
                   {activity.description_th && (
                     <p className="text-xs text-gray-500 mt-0.5">{activity.description_th}</p>
                   )}
-                  {/* แสดงเป้าหมายนาทีออกกำลังกาย */}
                   {showExerciseInfo && activity.activity_type === 'exercise' && activity.target_minutes && (
                     <p className="text-xs text-blue-600 mt-1 font-medium">
                       🎯 เป้าหมาย: {activity.target_minutes} นาที/วัน
                     </p>
                   )}
-                  {/* ✅ v2: แสดงข้อมูลที่บันทึกแล้ว — ตรรกะเทียบเป้าถูกต้อง (ใช้ min ของช่วง) */}
                   {showExerciseInfo && activity.activity_type === 'exercise' && activity.is_completed && activity.exercise_minutes != null && (
                     <div className="mt-2 space-y-1">
                       <p className="text-xs text-green-600 font-medium">
@@ -729,14 +734,11 @@ function ActivitySection({
                         return done >= min ? (
                           <p className="text-xs text-green-600">✅ ตามเป้าหมาย</p>
                         ) : (
-                          <p className="text-xs text-orange-600">
-                            ⚠️ ยังขาดอีก {min - done} นาที
-                          </p>
+                          <p className="text-xs text-orange-600">⚠️ ยังขาดอีก {min - done} นาที</p>
                         );
                       })()}
                     </div>
                   )}
-                  {/* ความหวาน */}
                   {showSweetType && activity.activity_code === 'stop_sweet' && !activity.is_completed && (
                     <button
                       onClick={() => onOpenSweetForm?.(activity)}
@@ -757,7 +759,6 @@ function ActivitySection({
                       </div>
                     </div>
                   )}
-                  {/* น้ำหนักและน้ำตาล */}
                   {showValue && activity.activity_code === 'record_weight_sugar' && (
                     <button
                       onClick={() => onOpenWeightForm?.(activity)}
