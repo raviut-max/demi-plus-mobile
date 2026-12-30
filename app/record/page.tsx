@@ -1,11 +1,10 @@
 // app/record/page.tsx
-// ✅ v3.2 — 30 ธ.ค. 2569: ซ่อนกิจกรรมที่ตั้งเป้าหมาย 0 วัน (ยังจะไม่ทำ)
-//    - ดึง weeklyGoals จาก /api/mobile/data
-//    - สร้าง Set ของ activity_id ที่มี target_days > 0
-//    - filter activities เฉพาะที่อยู่ใน Set → กิจกรรมที่ตั้ง 0 วันจะไม่โผล่ให้บันทึก
-//    - คงฟีเจอร์ v3.1 ครบ: API routes, batch save, modal หวาน/น้ำหนัก/ออกกำลังกาย, ปุ่มเวลาเต็ม
+// ✅ v4 — 30 ธ.ค. 2569: เร่งโหลด — เรียก /api/mobile/data?withRecords=1 ครั้งเดียว (เดิม 2 requests รัวกัน)
+//    + server ยิง query แบบ Promise.all → ~4-5 คิว เหลือ 1 คิว
+//    + refreshToday หลังบันทึก ก็ใช้ request เดียว (withRecords)
+//    + คง v3.2 ครบ: API routes, batch save, ซ่อน 0 วัน, ปุ่มเวลาเต็ม, parseTargetRange
 'use client';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { checkSession } from '@/lib/supabase/queries';
 import { StarBackground } from '@/components/star-background';
@@ -36,7 +35,6 @@ interface Activity {
   exercise_minutes?: number;
   target_minutes?: number | string;
 }
-
 interface WeeklyGoal {
   id: string;
   activity_id: string;
@@ -64,11 +62,9 @@ export default function RecordPage() {
   const [saved, setSaved] = useState(false);
   const [savingAll, setSavingAll] = useState(false);
   const [loading, setLoading] = useState(true);
-  // Modal States
   const [showWeightForm, setShowWeightForm] = useState(false);
   const [showSweetForm, setShowSweetForm] = useState(false);
   const [showExerciseForm, setShowExerciseForm] = useState(false);
-  // Form States
   const [selectedSweets, setSelectedSweets] = useState<string[]>([]);
   const [weight, setWeight] = useState('');
   const [bloodSugar, setBloodSugar] = useState('');
@@ -76,7 +72,6 @@ export default function RecordPage() {
   const [exerciseMinutes, setExerciseMinutes] = useState('');
   const [currentExerciseActivity, setCurrentExerciseActivity] = useState<Activity | null>(null);
   const [savingExercise, setSavingExercise] = useState(false);
-  // Daily Note States
   const [dailyNote, setDailyNote] = useState('');
   const [savingNote, setSavingNote] = useState(false);
   const router = useRouter();
@@ -93,20 +88,20 @@ export default function RecordPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [router]);
 
-  // ✅ v3.2: โหลดข้อมูล + กรองกิจกรรมที่ตั้ง 0 วันออก
+  // ✅ v4: เรียก request เดียว ได้ครบ (profile + activities + goals + dailyNote + records)
   const fetchData = async (userData: any) => {
     try {
-      // 1. โหลด Profile, Activities, Goals, DailyNote
-      const dataRes = await fetch(`/api/mobile/data?userId=${userData.id}`);
-      const dataJson = await dataRes.json();
-      if (!dataRes.ok || !dataJson.success) throw new Error(dataJson.error);
+      const res = await fetch(`/api/mobile/data?userId=${userData.id}&withRecords=1`);
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error(json.error);
 
-      const profileData = dataJson.profile;
-      setProfile(profileData);
-      const activitiesData = dataJson.activities || [];
-      const weeklyGoals: WeeklyGoal[] = dataJson.goals || [];
+      setProfile(json.profile);
 
-      // ✅ v3.2: สร้าง Set ของ activity_id ที่มี target_days > 0 (ยังจะไม่ทำ = ซ่อน)
+      const activitiesData: any[] = json.activities || [];
+      const weeklyGoals: WeeklyGoal[] = json.goals || [];
+      const recordsData: any[] = json.records || [];
+
+      // ✅ ซ่อนกิจกรรมที่ตั้งเป้าหมาย 0 วัน
       const activeGoalActivityIds = new Set<string>();
       weeklyGoals.forEach(goal => {
         if (goal.activity_id && Number(goal.target_days) > 0) {
@@ -114,14 +109,8 @@ export default function RecordPage() {
         }
       });
 
-      // 2. โหลด Records วันนี้
-      const recRes = await fetch(`/api/mobile/records?userId=${userData.id}&startDate=${todayStr}&endDate=${todayStr}`);
-      const recJson = await recRes.json();
-      const recordsData = recJson.success ? (recJson.records || []) : [];
-
-      // 3. รวมข้อมูล Activities + Records + กรองเฉพาะที่มีเป้าหมาย > 0 วัน
-      const activitiesWithRecords = activitiesData
-        .filter(activity => activeGoalActivityIds.has(activity.id)) // ✅ กรอง 0 วันออก
+      const mapped = activitiesData
+        .filter(a => activeGoalActivityIds.has(a.id))
         .map((activity: any) => {
           const existingRecord = recordsData.find((r: any) => r.activity_id === activity.id);
           return {
@@ -135,11 +124,10 @@ export default function RecordPage() {
             target_minutes: activity.activity_type === 'exercise' ? (activity.target_value || 30) : undefined,
           };
         });
-      setActivities(activitiesWithRecords);
+      setActivities(mapped);
 
-      // 4. โหลด Daily Note
-      if (dataJson.dailyNote?.note_text) {
-        setDailyNote(dataJson.dailyNote.note_text);
+      if (json.dailyNote?.note_text) {
+        setDailyNote(json.dailyNote.note_text);
       }
     } catch (error) {
       console.error('❌ Error fetching data:', error);
@@ -148,7 +136,28 @@ export default function RecordPage() {
     }
   };
 
-  // ✅ toggle = ปรับสถานะในเครื่องเท่านั้น
+  // ✅ v4: ซิงค์หลังบันทึก — request เดียว (withRecords)
+  const refreshToday = useCallback(async (userId: string) => {
+    try {
+      const res = await fetch(`/api/mobile/data?userId=${userId}&withRecords=1`);
+      const json = await res.json();
+      if (!res.ok || !json.success) return;
+      const recs: any[] = json.records || [];
+      setActivities(prev => prev.map(a => {
+        const rec = recs.find((r: any) => r.activity_id === a.id);
+        return {
+          ...a,
+          is_completed: rec?.is_completed ?? false,
+          record_id: rec?.id,
+          weight: rec?.weight ?? a.weight,
+          blood_sugar: rec?.blood_sugar ?? a.blood_sugar,
+          sweet_type: rec?.sweet_type ?? a.sweet_type,
+          exercise_minutes: rec?.exercise_minutes ?? a.exercise_minutes,
+        };
+      }));
+    } catch (e) { console.error('❌ [refreshToday]', e); }
+  }, []);
+
   const toggleActivity = async (id: string) => {
     if (!user) return;
     setActivities((prev) =>
@@ -187,7 +196,6 @@ export default function RecordPage() {
     setSelectedSweets(activity.sweet_type ?? []);
     setShowSweetForm(true);
   };
-
   const handleSaveSweet = async () => {
     if (selectedSweets.length === 0 || !user) return;
     const sweetActivity = activities.find(a => a.activity_code === 'stop_sweet');
@@ -197,13 +205,11 @@ export default function RecordPage() {
     ));
     setShowSweetForm(false);
   };
-
   const handleOpenWeightForm = (activity: Activity) => {
     setWeight(activity.weight?.toString() ?? '');
     setBloodSugar(activity.blood_sugar?.toString() ?? '');
     setShowWeightForm(true);
   };
-
   const handleSaveWeight = async () => {
     if (!weight || !bloodSugar || !user) return;
     const weightActivity = activities.find(a => a.activity_code === 'record_weight_sugar');
@@ -215,7 +221,6 @@ export default function RecordPage() {
     ));
     setShowWeightForm(false);
   };
-
   const saveExerciseMinutes = async (activity: Activity, minutes: number) => {
     if (!user) return;
     setSavingExercise(true);
@@ -231,20 +236,17 @@ export default function RecordPage() {
       setSavingExercise(false);
     }
   };
-
   const handleSaveExercise = async () => {
     if (!exerciseMinutes || !user || !currentExerciseActivity) return;
     const mins = parseInt(exerciseMinutes);
     if (isNaN(mins) || mins <= 0) return;
     await saveExerciseMinutes(currentExerciseActivity, mins);
   };
-
   const handleSaveExerciseFullTarget = async () => {
     if (!user || !currentExerciseActivity) return;
     const { max } = parseTargetRange(currentExerciseActivity.target_minutes);
     await saveExerciseMinutes(currentExerciseActivity, max);
   };
-
   const handleSaveDailyNote = async () => {
     if (!user || !dailyNote.trim()) return;
     setSavingNote(true);
@@ -266,7 +268,7 @@ export default function RecordPage() {
     }
   };
 
-  // ✅ ปุ่มล่าง = บันทึกจริงทั้งชุด (batch) ผ่าน API
+  // ✅ ปุ่มล่าง = batch save ผ่าน API + refreshToday
   const handleSave = async () => {
     if (!user) return;
     setSavingAll(true);
@@ -288,6 +290,7 @@ export default function RecordPage() {
       });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error || 'บันทึกไม่สำเร็จ');
+      await refreshToday(user.id);
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
     } catch (e: any) {
@@ -305,8 +308,11 @@ export default function RecordPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500"></div>
+      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 via-sky-100 to-cyan-50">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500 mx-auto mb-3"></div>
+          <p className="text-sm text-gray-500">กำลังโหลดกิจกรรมวันนี้...</p>
+        </div>
       </div>
     );
   }
@@ -315,16 +321,13 @@ export default function RecordPage() {
     <div className="min-h-screen bg-gradient-to-br from-blue-50 via-sky-100 to-cyan-50 pb-20">
       <StarBackground />
       <div className="relative z-10 max-w-md mx-auto px-4 py-6">
-        {/* Header */}
         <div className="flex items-center justify-between mb-6">
           <div>
             <h1 className="text-xl font-bold text-gray-800">
               กิจกรรมสำหรับนักกีฬา {profile?.pam_level === 'L4' ? 'Champion' : profile?.pam_level || 'L2'}
             </h1>
             <p className="text-xs text-gray-500 mt-1">
-              {new Date().toLocaleDateString('th-TH', {
-                weekday: 'long', day: 'numeric', month: 'long', year: 'numeric'
-              })}
+              {new Date().toLocaleDateString('th-TH', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
             </p>
           </div>
           <Image src="/images/mascot-main.png" alt="Mascot" width={56} height={56} className="object-contain" />
@@ -351,7 +354,6 @@ export default function RecordPage() {
           </div>
         )}
 
-        {/* หมายเหตุรายวัน */}
         <div className="mb-6">
           <div className="bg-white/80 backdrop-blur-sm rounded-2xl shadow-lg border border-white/50 p-4">
             <h3 className="text-base font-bold text-gray-800 mb-3 flex items-center gap-2">
@@ -376,7 +378,6 @@ export default function RecordPage() {
           </div>
         </div>
 
-        {/* Save Button */}
         <div className="mt-8">
           <button
             onClick={handleSave}
@@ -395,7 +396,6 @@ export default function RecordPage() {
         </div>
       </div>
 
-      {/* Modals (Sweet, Weight, Exercise) - คงเดิมตาม v3.1 */}
       {showSweetForm && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl p-6 w-full max-w-sm shadow-2xl">
@@ -490,7 +490,7 @@ export default function RecordPage() {
   );
 }
 
-// Activity Section Component
+// Activity Section Component (คงเดิม)
 function ActivitySection({ title, icon, activities, onToggle, onOpenSweetForm, onOpenWeightForm, headerBg, iconMap, showValue = false, showSweetType = false, showExerciseInfo = false }: { title: string; icon: string; activities: Activity[]; onToggle: (id: string) => void; onOpenSweetForm?: (activity: Activity) => void; onOpenWeightForm?: (activity: Activity) => void; headerBg: string; iconMap: Record<string, string>; showValue?: boolean; showSweetType?: boolean; showExerciseInfo?: boolean }) {
   return (
     <div className="bg-white/80 backdrop-blur-sm rounded-2xl shadow-lg border border-white/50 overflow-hidden">
