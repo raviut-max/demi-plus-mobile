@@ -1,6 +1,10 @@
 // app/record/page.tsx
+// ✅ v2 — 30 ธ.ค. 2569: แก้ตรรกะตรวจเวลาออกกำลังกาย + ปุ่มบันทึกเวลาเต็มครั้งเดียว
+//    1. เดิมตรรกะกลับด้าน: กรอกเกินเป้ากลับแจ้ง "ยังขาด" → แก้เป็นเทียบค่าต่ำสุดของช่วง (เช่น 10-15 → ≥10 = ผ่าน)
+//       เกินค่าสูงสุด → "เกินเป้าหมาย ยอดเยี่ยม!" · ขาด → "ยังขาดอีก X นาที" (X = min - ที่ทำได้)
+//    2. เพิ่มปุ่ม one-tap: "ทำได้ตามเป้าหมาย — บันทึกเวลาเต็ม (max นาที)" ใน modal ออกกำลังกาย
+//    3. คงฟีเจอร์เดิมครบ: toggle, modal ความหวาน/น้ำหนัก/ออกกำลังกาย, หมายเหตุรายวัน, StarBackground
 'use client';
-
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { checkSession, getProfile, getActivities, saveRecord, getTodayRecords, saveDailyNote, getDailyNote } from '@/lib/supabase/queries';
@@ -33,32 +37,45 @@ interface Activity {
   target_minutes?: number | string;
 }
 
+// ============================================================
+// ✅ v2: แปลงเป้าหมายเป็นช่วง {min, max} — รองรับ "10-15", "15", 15, null
+//    - ถึงเป้า = ทำได้ >= min · เวลาเต็ม (ปุ่มลัด) = max
+// ============================================================
+const parseTargetRange = (targetValue: string | number | null | undefined): { min: number; max: number } => {
+  if (targetValue == null || targetValue === '') return { min: 30, max: 30 };
+  const s = String(targetValue).trim();
+  if (s.includes('-')) {
+    const parts = s.split('-');
+    const min = parseInt(parts[0].trim()) || 30;
+    const max = parseInt(parts[1].trim()) || min;
+    return { min, max: Math.max(min, max) };
+  }
+  const v = parseInt(s) || 30;
+  return { min: v, max: v };
+};
+
 export default function RecordPage() {
   const [user, setUser] = useState<any>(null);
   const [profile, setProfile] = useState<any>(null);
   const [activities, setActivities] = useState<Activity[]>([]);
   const [saved, setSaved] = useState(false);
   const [loading, setLoading] = useState(true);
-
   // Modal States
   const [showWeightForm, setShowWeightForm] = useState(false);
   const [showSweetForm, setShowSweetForm] = useState(false);
   const [showExerciseForm, setShowExerciseForm] = useState(false);
-
   // Form States
   const [selectedSweets, setSelectedSweets] = useState<string[]>([]);
   const [weight, setWeight] = useState('');
   const [bloodSugar, setBloodSugar] = useState('');
-
   // Exercise Form States
   const [selectedExerciseType, setSelectedExerciseType] = useState('');
   const [exerciseMinutes, setExerciseMinutes] = useState('');
   const [currentExerciseActivity, setCurrentExerciseActivity] = useState<Activity | null>(null);
-
+  const [savingExercise, setSavingExercise] = useState(false);
   // Daily Note States
   const [dailyNote, setDailyNote] = useState('');
   const [savingNote, setSavingNote] = useState(false);
-
   const router = useRouter();
 
   useEffect(() => {
@@ -69,25 +86,16 @@ export default function RecordPage() {
     }
     setUser(userData);
     fetchData(userData);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [router]);
 
-  // ✅ แก้ไข: รับ userData และโหลด PAM จากฐานข้อมูล
   const fetchData = async (userData: any) => {
     try {
-      // ✅ 1. โหลด Profile จากฐานข้อมูล (ได้ PAM Level จริง)
       const profileData = await getProfile(userData.id);
       setProfile(profileData);
-      
-      // ✅ 2. ใช้ PAM Level จากฐานข้อมูล (ไม่ใช่จาก localStorage)
       const actualPamLevel = profileData?.pam_level || 'L2';
-      
-      console.log('📊 User PAM Level from session:', userData.pam_level);
-      console.log('📊 Actual PAM Level from database:', actualPamLevel);
-      
-      // ✅ 3. โหลด Activities ตาม PAM Level จากฐานข้อมูล
       const activitiesData = await getActivities(actualPamLevel);
       const recordsData = await getTodayRecords(userData.id);
-      
       const activitiesWithRecords = activitiesData.map((activity: any) => {
         const existingRecord = recordsData.find((r: any) => r.activity_id === activity.id);
         return {
@@ -101,10 +109,7 @@ export default function RecordPage() {
           target_minutes: activity.activity_type === 'exercise' ? (activity.target_value || 30) : undefined,
         };
       });
-
       setActivities(activitiesWithRecords);
-
-      // โหลดหมายเหตุรายวัน
       const noteData = await getDailyNote(userData.id);
       if (noteData?.note_text) {
         setDailyNote(noteData.note_text);
@@ -116,37 +121,17 @@ export default function RecordPage() {
     }
   };
 
-  // ✅ ฟังก์ชันแยกค่าเป้าหมาย (กรณีเป็นช่วง เช่น "20-30")
-  const getTargetMinutes = (targetValue: string | number | null | undefined): number => {
-    if (!targetValue) return 30; // ค่า default
-    
-    const targetStr = targetValue.toString();
-    
-    // ✅ ตรวจสอบว่าเป็นช่วงหรือไม่ (เช่น "20-30")
-    if (targetStr.includes('-')) {
-      const parts = targetStr.split('-');
-      // ✅ ใช้ค่าสูงสุด (ตัวหลัง)
-      return parseInt(parts[1].trim()) || 30;
-    }
-    
-    // ✅ ถ้าเป็นตัวเลขปกติ
-    return parseInt(targetStr) || 30;
-  };
-
   const toggleActivity = async (id: string) => {
     if (!user) return;
-    
     setActivities((prev) =>
       prev.map((a) => {
         if (a.id === id) {
           const newCompleted = !a.is_completed;
-
           // น้ำหนักและน้ำตาล
           if (a.activity_code === 'record_weight_sugar' && newCompleted) {
             setShowWeightForm(true);
             return { ...a, is_completed: false };
           }
-
           // ความหวาน
           if (a.activity_code === 'stop_sweet') {
             if (!newCompleted) {
@@ -164,17 +149,14 @@ export default function RecordPage() {
               return { ...a, is_completed: true, sweet_type: [] };
             }
           }
-
-          // ✅ ออกกำลังกาย - เปิดฟอร์ม (แยกตาม PAM Level)
+          // ออกกำลังกาย - เปิดฟอร์ม
           if (a.activity_type === 'exercise' && newCompleted) {
             setCurrentExerciseActivity(a);
             setSelectedExerciseType('');
-            // ✅ โหลดค่าเดิมที่เคยบันทึกไว้ หรือค่าเป้าหมาย
             setExerciseMinutes(a.exercise_minutes?.toString() || '');
             setShowExerciseForm(true);
             return { ...a, is_completed: false };
           }
-
           // กิจกรรมทั่วไป
           if (user && newCompleted) {
             saveRecord({
@@ -184,7 +166,6 @@ export default function RecordPage() {
               is_completed: true,
             });
           }
-
           return { ...a, is_completed: newCompleted };
         }
         return a;
@@ -201,7 +182,6 @@ export default function RecordPage() {
     if (selectedSweets.length === 0 || !user) return;
     const sweetActivity = activities.find(a => a.activity_code === 'stop_sweet');
     if (!sweetActivity) return;
-
     await saveRecord({
       user_id: user.id,
       activity_id: sweetActivity.id,
@@ -209,13 +189,11 @@ export default function RecordPage() {
       is_completed: false,
       sweet_type: selectedSweets,
     });
-
     setActivities((prev) =>
       prev.map((a) =>
         a.id === sweetActivity.id ? { ...a, is_completed: false, sweet_type: selectedSweets } : a
       )
     );
-
     setShowSweetForm(false);
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
@@ -231,7 +209,6 @@ export default function RecordPage() {
     if (!weight || !bloodSugar || !user) return;
     const weightActivity = activities.find(a => a.activity_code === 'record_weight_sugar');
     if (!weightActivity) return;
-
     await saveRecord({
       user_id: user.id,
       activity_id: weightActivity.id,
@@ -240,7 +217,6 @@ export default function RecordPage() {
       weight: parseFloat(weight),
       blood_sugar: parseFloat(bloodSugar),
     });
-
     setActivities((prev) =>
       prev.map((a) =>
         a.id === weightActivity.id
@@ -248,54 +224,64 @@ export default function RecordPage() {
           : a
       )
     );
-
     setShowWeightForm(false);
     setSaved(true);
     setTimeout(() => setSaved(false), 2000);
   };
 
+  // ============================================================
+  // ✅ v2: แกนกลางบันทึกออกกำลังกาย (รับนาทีตรงๆ) — ใช้ทั้งพิมพ์เองและปุ่มลัด
+  // ============================================================
+  const saveExerciseMinutes = async (activity: Activity, minutes: number) => {
+    if (!user) return;
+    setSavingExercise(true);
+    try {
+      await saveRecord({
+        user_id: user.id,
+        activity_id: activity.id,
+        record_date: new Date().toISOString().split('T')[0],
+        is_completed: true,
+        exercise_minutes: minutes,
+      });
+      setActivities((prev) =>
+        prev.map((a) =>
+          a.id === activity.id ? { ...a, is_completed: true, exercise_minutes: minutes } : a
+        )
+      );
+      setShowExerciseForm(false);
+      setSelectedExerciseType('');
+      setExerciseMinutes('');
+      setCurrentExerciseActivity(null);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2000);
+    } finally {
+      setSavingExercise(false);
+    }
+  };
+
   const handleSaveExercise = async () => {
     if (!exerciseMinutes || !user || !currentExerciseActivity) return;
-    
-    await saveRecord({
-      user_id: user.id,
-      activity_id: currentExerciseActivity.id,
-      record_date: new Date().toISOString().split('T')[0],
-      is_completed: true,
-      exercise_minutes: parseInt(exerciseMinutes),
-    });
+    const mins = parseInt(exerciseMinutes);
+    if (isNaN(mins) || mins <= 0) return;
+    await saveExerciseMinutes(currentExerciseActivity, mins);
+  };
 
-    setActivities((prev) =>
-      prev.map((a) =>
-        a.id === currentExerciseActivity.id
-          ? { 
-              ...a, 
-              is_completed: true, 
-              exercise_minutes: parseInt(exerciseMinutes),
-            }
-          : a
-      )
-    );
-
-    setShowExerciseForm(false);
-    setSelectedExerciseType('');
-    setExerciseMinutes('');
-    setCurrentExerciseActivity(null);
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
+  // ✅ v2: ปุ่ม one-tap — ทำตามเป้า บันทึก "เวลาเต็ม" (max ของช่วง) ทันที
+  const handleSaveExerciseFullTarget = async () => {
+    if (!user || !currentExerciseActivity) return;
+    const { max } = parseTargetRange(currentExerciseActivity.target_minutes);
+    await saveExerciseMinutes(currentExerciseActivity, max);
   };
 
   const handleSaveDailyNote = async () => {
     if (!user || !dailyNote.trim()) return;
     setSavingNote(true);
-
     try {
       await saveDailyNote({
         user_id: user.id,
         note_date: new Date().toISOString().split('T')[0],
         note_text: dailyNote.trim(),
       });
-
       alert('✅ บันทึกหมายเหตุเรียบร้อยแล้ว');
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
@@ -328,7 +314,6 @@ export default function RecordPage() {
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 via-sky-100 to-cyan-50 pb-20">
       <StarBackground />
-
       <div className="relative z-10 max-w-md mx-auto px-4 py-6">
         {/* Header */}
         <div className="flex items-center justify-between mb-6">
@@ -388,7 +373,6 @@ export default function RecordPage() {
                 hiit: '🔥'
               }}
               showExerciseInfo={true}
-              getTargetMinutes={getTargetMinutes}
             />
           </div>
         )}
@@ -568,21 +552,30 @@ export default function RecordPage() {
         </div>
       )}
 
-      {/* ✅ Exercise Form Modal - แยกตาม PAM Level */}
+      {/* ✅ Exercise Form Modal — v2: ตรรกะเวลาถูกต้อง + ปุ่มบันทึกเวลาเต็ม */}
       {showExerciseForm && currentExerciseActivity && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl p-6 w-full max-w-sm shadow-2xl max-h-[90vh] overflow-y-auto">
             <h2 className="text-lg font-bold text-gray-800 mb-2">🏃 บันทึกการออกกำลังกาย</h2>
-            
             {/* แสดงเป้าหมาย */}
             <div className="mb-4 p-3 bg-blue-50 border border-blue-200 rounded-lg">
               <p className="text-sm text-blue-800 font-semibold">
                 🎯 เป้าหมาย: <strong>{currentExerciseActivity.target_minutes || 30} นาที/วัน</strong>
               </p>
             </div>
-            
+
+            {/* ✅ v2: ปุ่ม one-tap ทำตามเป้า = บันทึกเวลาเต็มทันที */}
+            <button
+              onClick={handleSaveExerciseFullTarget}
+              disabled={savingExercise}
+              className="w-full mb-4 py-3 bg-gradient-to-r from-green-500 to-emerald-600 text-white font-bold rounded-xl hover:from-green-600 hover:to-emerald-700 transition-all disabled:opacity-50 flex items-center justify-center gap-2 shadow-sm"
+            >
+              ✅ ทำเวลาได้ตามเป้าหมาย — บันทึกเวลาเต็ม ({parseTargetRange(currentExerciseActivity.target_minutes).max} นาที)
+            </button>
+            <p className="text-[11px] text-gray-400 -mt-2 mb-4 text-center">กดปุ่มด้านบนเพื่อบันทึกทันที หรือกรอกเวลาจริงด้านล่าง</p>
+
             <div className="space-y-4">
-              {/* ✅ สำหรับ L2/L3: แสดงเลือกประเภทการออกกำลังกาย */}
+              {/* สำหรับ L2/L3: แสดงเลือกประเภทการออกกำลังกาย */}
               {profile?.pam_level !== 'L4' && (
                 <div>
                   <label className="block text-sm font-semibold text-gray-700 mb-2">เลือกประเภทการออกกำลังกาย</label>
@@ -614,41 +607,35 @@ export default function RecordPage() {
                   </div>
                 </div>
               )}
-              
-              {/* ✅ สำหรับทุก Level: กรอกเวลาออกกำลังกาย */}
+              {/* กรอกเวลาออกกำลังกาย */}
               <div>
                 <label className="block text-sm font-semibold text-gray-700 mb-2">⏱️ เวลาออกกำลังกาย (นาที)</label>
                 <input
                   type="number"
                   value={exerciseMinutes}
                   onChange={(e) => setExerciseMinutes(e.target.value)}
-                  placeholder={`เช่น ${currentExerciseActivity.target_minutes || 30}`}
+                  placeholder={`เช่น ${parseTargetRange(currentExerciseActivity.target_minutes).max}`}
                   className="w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                   min="1"
                   max="180"
                   step="1"
                   autoFocus
                 />
-                {/* ✅ แสดงเปรียบเทียบกับเป้าหมาย (ป้องกัน NaN) */}
-                {exerciseMinutes && (
-                  <div className="mt-2">
-                    {(() => {
-                      const targetMinutes = getTargetMinutes(currentExerciseActivity.target_minutes);
-                      const remaining = targetMinutes - parseInt(exerciseMinutes);
-                      
-                      return remaining >= 0 ? (
-                        <p className="text-sm text-green-600 font-semibold">✅ ทำได้ตามเป้าหมาย!</p>
-                      ) : (
-                        <p className="text-sm text-orange-600 font-semibold">
-                          ⚠️ ยังขาดอีก {Math.abs(remaining)} นาที
-                        </p>
-                      );
-                    })()}
-                  </div>
-                )}
+                {/* ✅ v2: สถานะเทียบเป้า — ใช้ min ของช่วง (เกิน max ก็ถือว่าผ่าน) */}
+                {exerciseMinutes && (() => {
+                  const mins = parseInt(exerciseMinutes);
+                  if (isNaN(mins)) return null;
+                  const { min, max } = parseTargetRange(currentExerciseActivity.target_minutes);
+                  if (mins >= min && mins <= max) {
+                    return <p className="text-sm text-green-600 font-semibold mt-2">✅ ทำได้ตามเป้าหมาย!</p>;
+                  }
+                  if (mins > max) {
+                    return <p className="text-sm text-green-600 font-semibold mt-2">✅ เกินเป้าหมายเล็กน้อย — ยอดเยี่ยม!</p>;
+                  }
+                  return <p className="text-sm text-orange-600 font-semibold mt-2">⚠️ ยังขาดอีก {min - mins} นาที</p>;
+                })()}
               </div>
             </div>
-
             <div className="flex gap-3 mt-6">
               <button
                 onClick={() => {
@@ -657,16 +644,17 @@ export default function RecordPage() {
                   setExerciseMinutes('');
                   setCurrentExerciseActivity(null);
                 }}
-                className="flex-1 py-3 border border-gray-300 text-gray-700 font-semibold rounded-xl hover:bg-gray-50 transition-colors"
+                disabled={savingExercise}
+                className="flex-1 py-3 border border-gray-300 text-gray-700 font-semibold rounded-xl hover:bg-gray-50 transition-colors disabled:opacity-50"
               >
                 ยกเลิก
               </button>
               <button
                 onClick={handleSaveExercise}
-                disabled={!exerciseMinutes || parseInt(exerciseMinutes) <= 0}
+                disabled={!exerciseMinutes || parseInt(exerciseMinutes) <= 0 || savingExercise}
                 className="flex-1 py-3 bg-gradient-to-r from-blue-500 to-cyan-600 text-white font-bold rounded-xl hover:from-blue-600 hover:to-cyan-700 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
               >
-                บันทึก
+                {savingExercise ? 'กำลังบันทึก...' : 'บันทึก'}
               </button>
             </div>
           </div>
@@ -689,7 +677,6 @@ function ActivitySection({
   showValue = false,
   showSweetType = false,
   showExerciseInfo = false,
-  getTargetMinutes,
 }: {
   title: string;
   icon: string;
@@ -702,22 +689,7 @@ function ActivitySection({
   showValue?: boolean;
   showSweetType?: boolean;
   showExerciseInfo?: boolean;
-  getTargetMinutes?: (targetValue: string | number | null | undefined) => number;
 }) {
-  // ✅ ฟังก์ชันแยกค่าเป้าหมาย (กรณีเป็นช่วง เช่น "20-30")
-  const getTargetValue = (targetValue: string | number | null | undefined): number => {
-    if (!targetValue) return 30;
-    
-    const targetStr = targetValue.toString();
-    
-    if (targetStr.includes('-')) {
-      const parts = targetStr.split('-');
-      return parseInt(parts[1].trim()) || 30;
-    }
-    
-    return parseInt(targetStr) || 30;
-  };
-
   return (
     <div className="bg-white/80 backdrop-blur-sm rounded-2xl shadow-lg border border-white/50 overflow-hidden">
       {/* Header */}
@@ -725,7 +697,6 @@ function ActivitySection({
         <span className="text-xl" role="img" aria-label={title}>{icon}</span>
         <h2 className="text-base font-bold text-gray-800">{title}</h2>
       </div>
-
       {/* Activities */}
       <div className="p-4 space-y-2">
         {activities.map((activity) => (
@@ -740,35 +711,31 @@ function ActivitySection({
                   {activity.description_th && (
                     <p className="text-xs text-gray-500 mt-0.5">{activity.description_th}</p>
                   )}
-                  
                   {/* แสดงเป้าหมายนาทีออกกำลังกาย */}
                   {showExerciseInfo && activity.activity_type === 'exercise' && activity.target_minutes && (
                     <p className="text-xs text-blue-600 mt-1 font-medium">
                       🎯 เป้าหมาย: {activity.target_minutes} นาที/วัน
                     </p>
                   )}
-                  
-                  {/* ✅ แสดงข้อมูลที่บันทึกแล้ว (แก้ไขแล้ว - ป้องกัน NaN) */}
-                  {showExerciseInfo && activity.activity_type === 'exercise' && activity.is_completed && activity.exercise_minutes && (
+                  {/* ✅ v2: แสดงข้อมูลที่บันทึกแล้ว — ตรรกะเทียบเป้าถูกต้อง (ใช้ min ของช่วง) */}
+                  {showExerciseInfo && activity.activity_type === 'exercise' && activity.is_completed && activity.exercise_minutes != null && (
                     <div className="mt-2 space-y-1">
                       <p className="text-xs text-green-600 font-medium">
                         ⏱️ ทำได้: {activity.exercise_minutes} นาที
                       </p>
                       {(() => {
-                        const targetMinutes = getTargetMinutes ? getTargetMinutes(activity.target_minutes) : getTargetValue(activity.target_minutes);
-                        const remaining = targetMinutes - (activity.exercise_minutes || 0);
-                        
-                        return remaining >= 0 ? (
+                        const { min } = parseTargetRange(activity.target_minutes);
+                        const done = activity.exercise_minutes || 0;
+                        return done >= min ? (
                           <p className="text-xs text-green-600">✅ ตามเป้าหมาย</p>
                         ) : (
                           <p className="text-xs text-orange-600">
-                            ⚠️ ยังขาดอีก {Math.abs(remaining)} นาที
+                            ⚠️ ยังขาดอีก {min - done} นาที
                           </p>
                         );
                       })()}
                     </div>
                   )}
-                  
                   {/* ความหวาน */}
                   {showSweetType && activity.activity_code === 'stop_sweet' && !activity.is_completed && (
                     <button
@@ -790,7 +757,6 @@ function ActivitySection({
                       </div>
                     </div>
                   )}
-                  
                   {/* น้ำหนักและน้ำตาล */}
                   {showValue && activity.activity_code === 'record_weight_sugar' && (
                     <button
@@ -802,7 +768,7 @@ function ActivitySection({
                   )}
                   {showValue && activity.activity_code === 'record_weight_sugar' && activity.is_completed && (
                     <div className="mt-2 flex gap-3">
-                      {activity.weight && (
+                      {activity.weight != null && (
                         <div className="flex items-center gap-2 bg-purple-50 px-3 py-2 rounded-lg">
                           <span className="text-sm">⚖️</span>
                           <div>
@@ -811,7 +777,7 @@ function ActivitySection({
                           </div>
                         </div>
                       )}
-                      {activity.blood_sugar && (
+                      {activity.blood_sugar != null && (
                         <div className="flex items-center gap-2 bg-red-50 px-3 py-2 rounded-lg">
                           <span className="text-sm">💉</span>
                           <div>
