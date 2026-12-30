@@ -1,13 +1,11 @@
 // app/goals/page.tsx
-// ✅ v3.2 — 26 ธ.ค. 2569: สีสดขึ้น + แชมเปี้ยน/กรีนโซน เป็นสีเขียว
-//    - Header: ป้าย "L4 Champion" และ "Green Zone" = เขียว gradient (zone อื่นสีตามโซน)
-//    - หัวข้อหมวด = gradient สดตัวอักษรขาว (เขียว/ฟ้า/ม่วง/ไวโอเลต)
-//    - pill วัน/สัปดาห์ = gradient ฟ้า-cyan + เงา · พื้นหลังไล่เฉดสดขึ้น
-//    - คง logic v3.1 ครบ: ซ่อนเป้าหมาย 0 วัน, notes, เป้าหมายหลัก, StarBackground
+// ✅ v4 — 30 ธ.ค. 2569: ใช้ API route แทน getProfile/getWeeklyGoals (ข้าม RLS)
+//    - โหลดข้อมูลผ่าน /api/mobile/data (service role)
+//    - คง UI v3.2 ครบ: ซ่อน 0 วัน, สีสด, Champion/Green = เขียว, notes, LONG_TERM_GOALS
 'use client';
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { checkSession, getProfile, getWeeklyGoals } from '@/lib/supabase/queries';
+import { checkSession } from '@/lib/supabase/queries';
 import { StarBackground } from '@/components/star-background';
 import Image from 'next/image';
 import { Trophy } from 'lucide-react';
@@ -77,59 +75,66 @@ export default function GoalsPage() {
       return;
     }
     setUser(userData);
-    const fetchData = async () => {
-      try {
-        const [profileData, goalsData] = await Promise.all([
-          getProfile(userData.id),
-          getWeeklyGoals(userData.id)
-        ]);
-        setProfile(profileData);
-        // ✅ กรอง goals ไม่ให้ซ้ำ (ใช้ Map เพื่อเก็บ goal_name ที่ไม่ซ้ำ)
-        const uniqueGoalsMap = new Map<string, WeeklyGoal>();
-        goalsData.forEach((goal: WeeklyGoal) => {
-          if (!uniqueGoalsMap.has(goal.goal_name)) {
-            uniqueGoalsMap.set(goal.goal_name, goal);
-          }
-        });
-        // ✅ v3.1: ซ่อนเป้าหมาย 0 วัน (ยังจะไม่ทำ) — กรองออกก่อนแยกหมวด
-        const uniqueGoals = Array.from(uniqueGoalsMap.values())
-          .filter((g) => Number(g.target_days) > 0);
-        setWeeklyGoals(uniqueGoals);
-        // ✅ โหลด primary goal จาก profile
-        if (profileData?.primary_goal_code) {
-          setPrimaryGoal(profileData.primary_goal_code);
-        }
-        // ✅ หา goal แรกที่มี notes (ไม่ใช่แค่ goal แรก)
-        const goalWithPrimaryNote = goalsData.find((g: WeeklyGoal) =>
-          g.primary_goal_note && g.primary_goal_note.trim() !== ''
-        );
-        const goalWithWeeklyNote = goalsData.find((g: WeeklyGoal) =>
-          g.weekly_goal_note && g.weekly_goal_note.trim() !== ''
-        );
-        if (goalWithPrimaryNote) {
-          setPrimaryGoalNote(goalWithPrimaryNote.primary_goal_note || '');
-        }
-        if (goalWithWeeklyNote) {
-          setWeeklyNote(goalWithWeeklyNote.weekly_goal_note || '');
-        }
-      } catch (error) {
-        console.error('Error fetching data:', error);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchData();
+    fetchData(userData);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [router]);
+
+  // ✅ v4: โหลดทั้งหมดผ่าน /api/mobile/data (service role ข้าม RLS)
+  const fetchData = async (userData: any) => {
+    try {
+      const res = await fetch(`/api/mobile/data?userId=${userData.id}`);
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        console.error('❌ [goals] API error:', json.error);
+        return;
+      }
+      const profileData = json.profile;
+      const goalsData = json.goals || [];
+      setProfile(profileData);
+
+      // กรอง goals ไม่ให้ซ้ำ (ใช้ Map เพื่อเก็บ goal_name ที่ไม่ซ้ำ)
+      const uniqueGoalsMap = new Map<string, WeeklyGoal>();
+      goalsData.forEach((goal: WeeklyGoal) => {
+        if (!uniqueGoalsMap.has(goal.goal_name)) {
+          uniqueGoalsMap.set(goal.goal_name, goal);
+        }
+      });
+      // ซ่อนเป้าหมาย 0 วัน (ยังจะไม่ทำ)
+      const uniqueGoals = Array.from(uniqueGoalsMap.values())
+        .filter((g) => Number(g.target_days) > 0);
+      setWeeklyGoals(uniqueGoals);
+
+      if (profileData?.primary_goal_code) {
+        setPrimaryGoal(profileData.primary_goal_code);
+      }
+      const goalWithPrimaryNote = goalsData.find((g: WeeklyGoal) =>
+        g.primary_goal_note && g.primary_goal_note.trim() !== ''
+      );
+      const goalWithWeeklyNote = goalsData.find((g: WeeklyGoal) =>
+        g.weekly_goal_note && g.weekly_goal_note.trim() !== ''
+      );
+      if (goalWithPrimaryNote) {
+        setPrimaryGoalNote(goalWithPrimaryNote.primary_goal_note || '');
+      }
+      if (goalWithWeeklyNote) {
+        setWeeklyNote(goalWithWeeklyNote.weekly_goal_note || '');
+      }
+    } catch (error) {
+      console.error('Error fetching data:', error);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-sky-100 via-blue-50 to-cyan-100">
+      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 via-sky-100 to-cyan-50">
         <p className="text-gray-600">กำลังโหลด...</p>
       </div>
     );
   }
 
-  // ✅ แยก goals ตามประเภท (เฉพาะที่ตั้ง > 0 วัน แล้ว)
+  // แยก goals ตามประเภท (เฉพาะที่ตั้ง > 0 วัน แล้ว)
   const foodGoals = weeklyGoals.filter(g =>
     ['stop_sweet', 'reduce_rice', 'protein_vegetable', 'carb_control', 'protein_intake', 'water_intake'].includes(g.goal_name)
   );
@@ -153,13 +158,11 @@ export default function GoalsPage() {
   return (
     <div className="min-h-screen bg-gradient-to-br from-sky-100 via-blue-50 to-cyan-100 pb-20">
       <StarBackground />
-
-      {/* Header */}
       <div className="relative z-10 max-w-md mx-auto px-4 py-6">
+        {/* Header */}
         <div className="flex items-center justify-between mb-6">
           <div>
             <h1 className="text-2xl font-bold text-gray-800">เป้าหมายของฉัน</h1>
-            {/* ✅ v3.2: ป้ายระดับ + Zone สีสด (Champion/Green = เขียว) */}
             <div className="flex items-center gap-2 mt-2 flex-wrap">
               <span className={`px-3 py-1 rounded-full text-xs font-bold ${levelBadgeClass(profile?.pam_level)}`}>
                 {levelLabel(profile?.pam_level)}
@@ -172,7 +175,7 @@ export default function GoalsPage() {
           <Image src="/images/mascot-main.png" alt="Mascot" width={56} height={56} className="object-contain" />
         </div>
 
-        {/* ✅ เป้าหมายหลัก 4 ประการ */}
+        {/* เป้าหมายหลัก 4 ประการ */}
         <div className="bg-white/90 backdrop-blur-sm rounded-2xl shadow-lg border border-white/60 p-4 mb-6">
           <h2 className="text-lg font-bold text-gray-800 mb-4 flex items-center gap-2">
             <span className="w-8 h-8 bg-gradient-to-br from-purple-500 to-fuchsia-500 rounded-lg flex items-center justify-center shadow-sm">
@@ -217,7 +220,6 @@ export default function GoalsPage() {
               );
             })}
           </div>
-          {/* ✅ แสดงหมายเหตุเป้าหมายหลัก */}
           {primaryGoalNote && (
             <div className="mt-4 p-3 bg-purple-100/80 border border-purple-300 rounded-lg">
               <p className="text-xs font-semibold text-purple-900 mb-1">📝 หมายเหตุเป้าหมายหลัก:</p>
@@ -226,7 +228,7 @@ export default function GoalsPage() {
           )}
         </div>
 
-        {/* ✅ เป้าหมายรายสัปดาห์ - อาหาร */}
+        {/* เป้าหมายรายสัปดาห์ - อาหาร */}
         {foodGoals.length > 0 && (
           <div className="bg-white/90 backdrop-blur-sm rounded-2xl shadow-lg border border-white/60 overflow-hidden mb-6">
             <div className="flex items-center gap-2 px-4 py-3 bg-gradient-to-r from-emerald-400 to-green-500">
@@ -246,7 +248,7 @@ export default function GoalsPage() {
           </div>
         )}
 
-        {/* ✅ เป้าหมายรายสัปดาห์ - ออกกำลังกาย */}
+        {/* เป้าหมายรายสัปดาห์ - ออกกำลังกาย */}
         {exerciseGoals.length > 0 && (
           <div className="bg-white/90 backdrop-blur-sm rounded-2xl shadow-lg border border-white/60 overflow-hidden mb-6">
             <div className="flex items-center gap-2 px-4 py-3 bg-gradient-to-r from-sky-400 to-blue-500">
@@ -271,7 +273,7 @@ export default function GoalsPage() {
           </div>
         )}
 
-        {/* ✅ เป้าหมายรายสัปดาห์ - วัดและบันทึก */}
+        {/* เป้าหมายรายสัปดาห์ - วัดและบันทึก */}
         {measurementGoals.length > 0 && (
           <div className="bg-white/90 backdrop-blur-sm rounded-2xl shadow-lg border border-white/60 overflow-hidden mb-6">
             <div className="flex items-center gap-2 px-4 py-3 bg-gradient-to-r from-fuchsia-400 to-purple-500">
@@ -291,7 +293,7 @@ export default function GoalsPage() {
           </div>
         )}
 
-        {/* ✅ เป้าหมายรายสัปดาห์ - พักผ่อน */}
+        {/* เป้าหมายรายสัปดาห์ - พักผ่อน */}
         {restGoals.length > 0 && (
           <div className="bg-white/90 backdrop-blur-sm rounded-2xl shadow-lg border border-white/60 overflow-hidden mb-6">
             <div className="flex items-center gap-2 px-4 py-3 bg-gradient-to-r from-violet-400 to-purple-500">
@@ -311,7 +313,7 @@ export default function GoalsPage() {
           </div>
         )}
 
-        {/* ✅ แสดงหมายเหตุรายสัปดาห์ */}
+        {/* แสดงหมายเหตุรายสัปดาห์ */}
         {weeklyNote && (
           <div className="bg-sky-100/80 border border-sky-300 rounded-xl p-4 mb-6">
             <h3 className="text-sm font-bold text-sky-900 mb-2 flex items-center gap-2">

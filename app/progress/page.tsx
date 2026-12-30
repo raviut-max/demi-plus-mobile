@@ -1,31 +1,20 @@
-// =====================================================
-// ไฟล์: app/progress/page.tsx
-// หน้าแสดงความคืบหน้าของผู้ป่วย (Progress Page)
-// =====================================================
-// ฟีเจอร์:
-// - แสดงกิจกรรมตาม PAM Level (L2/L3 = 5 ข้อ, L4 = 8 ข้อ)
-// - แสดงสถานะ PAM Level และ Zone
-// - แสดงความคืบหน้าแต่ละกิจกรรม (7 วันล่าสุด)
-// - แสดงสถิติการกินหวาน, น้ำหนัก, น้ำตาล
-// =====================================================
-
+// app/progress/page.tsx
+// ✅ v3 — 30 ธ.ค. 2569: ดึงข้อมูลผ่าน API routes (service role) แทน client query ที่โดน RLS บล็อก
+//    - profile + activities + goals ← /api/mobile/data
+//    - records 7 วัน ← /api/mobile/records
+//    - แก้ชื่อแสดง: first_name + last_name (เดิมอ่าน full_name ซึ่งไม่มีจริง → ขึ้น "ผู้ใช้")
+//    - เป้าหมาย 0 วัน (ยังจะไม่ทำ) → ซ่อนแถวนั้น (สอดคล้องหน้า /goals)
+//    - คง UI เดิม: badge PAM/Champion/Step, แถบความคืบหน้า, pill สถานะ, สถิติหวาน/น้ำหนัก/น้ำตาล
 'use client';
-
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { 
-  checkSession, 
-  getProfile, 
-  getActivities, 
-  getProgress, 
-  getWeeklyGoals 
-} from '@/lib/supabase/queries';
+import { checkSession } from '@/lib/supabase/queries';
 import { StarBackground } from '@/components/star-background';
 import Image from 'next/image';
 import { CheckCircle, Trophy, TrendingUp, AlertCircle } from 'lucide-react';
 
 // =====================================================
-// Interfaces (ประเภทข้อมูล)
+// Interfaces
 // =====================================================
 interface Activity {
   id: string;
@@ -36,7 +25,6 @@ interface Activity {
   pam_level: string;
   sort_order: number;
 }
-
 interface RecordData {
   id: string;
   activity_id: string;
@@ -45,21 +33,20 @@ interface RecordData {
   weight?: number;
   blood_sugar?: number;
   sweet_type?: string[];
+  exercise_minutes?: number;
 }
-
 interface WeeklyGoal {
   id: string;
   activity_id: string;
+  goal_name?: string;
   target_days: number;
   target_value?: number;
 }
-
 interface SweetTypeCount {
   sweetType: string;
   count: number;
   icon: string;
 }
-
 interface ActivityStats {
   activity: Activity;
   completedDays: number;
@@ -72,7 +59,7 @@ interface ActivityStats {
 }
 
 // =====================================================
-// ตัวเลือกความหวาน (Sweet Options)
+// ตัวเลือกความหวาน
 // =====================================================
 const sweetOptions = [
   { value: 'ผลไม้หวาน', icon: '🍈' },
@@ -84,11 +71,8 @@ const sweetOptions = [
   { value: 'อื่นๆ', icon: '🍪' },
 ];
 
-// =====================================================
-// ฟังก์ชันแปลง PAM Level เป็นชื่อแสดง
-// =====================================================
 const getPamLevelName = (level: string): string => {
-  switch(level) {
+  switch (level) {
     case 'L1': return 'Deny';
     case 'L2': return 'General';
     case 'L3': return 'Intensive';
@@ -101,7 +85,6 @@ const getPamLevelName = (level: string): string => {
 // Main Component
 // =====================================================
 export default function ProgressPage() {
-  // State สำหรับข้อมูลผู้ใช้และโปรไฟล์
   const [user, setUser] = useState<any>(null);
   const [profile, setProfile] = useState<any>(null);
   const [activities, setActivities] = useState<Activity[]>([]);
@@ -109,12 +92,8 @@ export default function ProgressPage() {
   const [weeklyGoals, setWeeklyGoals] = useState<WeeklyGoal[]>([]);
   const [activityStats, setActivityStats] = useState<ActivityStats[]>([]);
   const [loading, setLoading] = useState(true);
-
   const router = useRouter();
 
-  // =====================================================
-  // โหลดข้อมูลเมื่อหน้าเพจเปิด
-  // =====================================================
   useEffect(() => {
     const userData = checkSession();
     if (!userData) {
@@ -123,39 +102,43 @@ export default function ProgressPage() {
     }
     setUser(userData);
     fetchData(userData);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [router]);
 
   // =====================================================
-  // ฟังก์ชันโหลดข้อมูลทั้งหมด
+  // ✅ v3: โหลดข้อมูลทั้งหมดผ่าน API routes (ข้าม RLS)
   // =====================================================
   const fetchData = async (userData: any) => {
     try {
-      // ✅ โหลดโปรไฟล์จากฐานข้อมูล (ได้ PAM Level จริง)
-      const profileData = await getProfile(userData.id);
+      // 1) profile + activities + goals
+      const dataRes = await fetch(`/api/mobile/data?userId=${userData.id}`);
+      const dataJson = await dataRes.json();
+      if (!dataRes.ok || !dataJson.success) {
+        console.error('❌ [progress] data API:', dataJson.error);
+        return;
+      }
+      const profileData = dataJson.profile;
+      const activitiesData: Activity[] = dataJson.activities || [];
+      const goalsData: WeeklyGoal[] = dataJson.goals || [];
       setProfile(profileData);
-
-      // ✅ ใช้ PAM Level จากฐานข้อมูล (ไม่ใช่จาก localStorage)
-      const actualPamLevel = profileData?.pam_level || userData.pam_level || 'L2';
-      console.log('📊 Actual PAM Level from database:', actualPamLevel);
-
-      // ✅ โหลดกิจกรรมตาม PAM Level ที่ถูกต้อง
-      const activitiesData = await getActivities(actualPamLevel);
       setActivities(activitiesData);
-
-      // ✅ โหลดบันทึก 7 วันล่าสุด
-      const recordsData = await getProgress(userData.id, 7);
-      setRecords(recordsData);
-
-      // ✅ โหลดเป้าหมายรายสัปดาห์
-      const goalsData = await getWeeklyGoals(userData.id);
       setWeeklyGoals(goalsData);
 
-      // ✅ คำนวณสถิติ
+      // 2) records 7 วันล่าสุด
+      const today = new Date();
+      const start = new Date();
+      start.setDate(today.getDate() - 6);
+      const startDate = start.toISOString().split('T')[0];
+      const endDate = today.toISOString().split('T')[0];
+      const recRes = await fetch(`/api/mobile/records?userId=${userData.id}&startDate=${startDate}&endDate=${endDate}`);
+      const recJson = await recRes.json();
+      const recordsData: RecordData[] = recJson.success ? (recJson.records || []) : [];
+      setRecords(recordsData);
+      console.log('📥 [progress] records 7 วัน:', recordsData.length, 'แถว');
+
+      // 3) คำนวณสถิติ
       const stats = calculateActivityStats(activitiesData, recordsData, goalsData);
       setActivityStats(stats);
-
-      console.log('✅ Progress data loaded successfully');
-      console.log('📋 Activities count:', activitiesData.length);
     } catch (error) {
       console.error('❌ Error fetching data:', error);
     } finally {
@@ -167,54 +150,42 @@ export default function ProgressPage() {
   // คำนวณสถิติแต่ละกิจกรรม
   // =====================================================
   const calculateActivityStats = (
-    activities: Activity[], 
-    records: RecordData[], 
+    acts: Activity[],
+    recs: RecordData[],
     goals: WeeklyGoal[]
   ): ActivityStats[] => {
     const stats: ActivityStats[] = [];
-
-    activities.forEach(activity => {
-      // กรองบันทึกของกิจกรรมนี้
-      const activityRecords = records.filter(r => r.activity_id === activity.id);
-      const completedDays = activityRecords.filter(r => r.is_completed).length;
-      
-      // หาเป้าหมาย
+    acts.forEach(activity => {
+      // ✅ v3: เป้าหมาย 0 วัน (ยังจะไม่ทำ) → ข้ามแถวนี้
       const goal = goals.find(g => g.activity_id === activity.id);
-      const targetDays = goal?.target_days || 7;
-      
-      // คำนวณเปอร์เซ็นต์
+      if (goal && Number(goal.target_days) === 0) return;
+      const targetDays = goal ? Number(goal.target_days) : 7;
+
+      const activityRecords = recs.filter(r => r.activity_id === activity.id);
+      const completedDays = activityRecords.filter(r => r.is_completed).length;
       const percentage = targetDays > 0 ? Math.round((completedDays / targetDays) * 100) : 0;
-      
-      // กำหนดสถานะ
+
       let status: 'เก่ง' | 'ดี' | 'ต้องปรับปรุง' = 'ต้องปรับปรุง';
       if (percentage >= 80) status = 'เก่ง';
       else if (percentage >= 50) status = 'ดี';
 
-      // หาค่าล่าสุด (น้ำหนัก, น้ำตาล)
-      const sortedRecords = activityRecords.sort((a, b) => 
+      const sortedRecords = [...activityRecords].sort((a, b) =>
         new Date(b.record_date).getTime() - new Date(a.record_date).getTime()
       );
       const latestRecord = sortedRecords[0];
-      
-      // นับประเภทความหวาน
+
       const sweetTypeMap = new Map<string, number>();
       activityRecords.forEach(r => {
         if (r.sweet_type && Array.isArray(r.sweet_type)) {
           r.sweet_type.forEach(sweet => {
-            const currentCount = sweetTypeMap.get(sweet) || 0;
-            sweetTypeMap.set(sweet, currentCount + 1);
+            sweetTypeMap.set(sweet, (sweetTypeMap.get(sweet) || 0) + 1);
           });
         }
       });
-      
       const sweetTypeCounts: SweetTypeCount[] = [];
       sweetTypeMap.forEach((count, sweetType) => {
         const option = sweetOptions.find(o => o.value === sweetType);
-        sweetTypeCounts.push({
-          sweetType,
-          count,
-          icon: option?.icon || '🍪',
-        });
+        sweetTypeCounts.push({ sweetType, count, icon: option?.icon || '🍪' });
       });
       sweetTypeCounts.sort((a, b) => b.count - a.count);
 
@@ -229,50 +200,40 @@ export default function ProgressPage() {
         sweetTypeCounts,
       });
     });
-
-    return stats.sort((a, b) => a.activity.sort_order - b.activity.sort_order);
+    return stats.sort((a, b) => (a.activity.sort_order || 0) - (b.activity.sort_order || 0));
   };
 
   // =====================================================
-  // ฟังก์ชันแสดงสีตามสถานะ
+  // Helpers UI
   // =====================================================
   const getStatusColor = (status: string) => {
     switch (status) {
-      case 'เก่ง':
-        return 'bg-gradient-to-r from-green-500 to-emerald-500 text-white border-green-300';
-      case 'ดี':
-        return 'bg-gradient-to-r from-yellow-400 to-orange-400 text-white border-yellow-300';
-      default:
-        return 'bg-gradient-to-r from-blue-400 to-cyan-400 text-white border-blue-300';
+      case 'เก่ง': return 'bg-gradient-to-r from-green-500 to-emerald-500 text-white border-green-300';
+      case 'ดี': return 'bg-gradient-to-r from-yellow-400 to-orange-400 text-white border-yellow-300';
+      default: return 'bg-gradient-to-r from-blue-400 to-cyan-400 text-white border-blue-300';
     }
   };
-
-  // =====================================================
-  // ฟังก์ชันแสดงไอคอนตามสถานะ
-  // =====================================================
   const getStatusIcon = (status: string) => {
     switch (status) {
-      case 'เก่ง':
-        return <CheckCircle className="w-4 h-4" />;
-      case 'ดี':
-        return <TrendingUp className="w-4 h-4" />;
-      default:
-        return <AlertCircle className="w-4 h-4" />;
+      case 'เก่ง': return <CheckCircle className="w-4 h-4" />;
+      case 'ดี': return <TrendingUp className="w-4 h-4" />;
+      default: return <AlertCircle className="w-4 h-4" />;
     }
   };
-
-  // =====================================================
-  // ฟังก์ชันแสดงสี Progress Bar
-  // =====================================================
   const getProgressBarColor = (percentage: number) => {
     if (percentage >= 80) return 'from-green-500 to-emerald-500';
     if (percentage >= 50) return 'from-green-400 to-lime-400';
     return 'from-green-300 to-teal-300';
   };
+  // ✅ v3: ชื่อจริงจาก first_name + last_name (เดิมอ่าน full_name ที่ไม่มีในตาราง)
+  const getPatientFullName = () => {
+    if (!profile) return 'กำลังโหลด...';
+    if (profile.first_name && profile.last_name) return `${profile.first_name} ${profile.last_name}`;
+    if (profile.first_name) return profile.first_name;
+    if (profile.full_name) return profile.full_name;
+    return profile.hospital_number || 'ผู้ใช้';
+  };
 
-  // =====================================================
-  // แสดงหน้า Loading
-  // =====================================================
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center">
@@ -281,35 +242,102 @@ export default function ProgressPage() {
     );
   }
 
-  // =====================================================
-  // แยกกิจกรรมตามประเภท
-  // =====================================================
   const foodStats = activityStats.filter(s => s.activity.activity_type === 'food');
   const exerciseStats = activityStats.filter(s => s.activity.activity_type === 'exercise');
   const measurementStats = activityStats.filter(s => s.activity.activity_type === 'measurement');
   const restStats = activityStats.filter(s => s.activity.activity_type === 'rest');
 
   // =====================================================
-  // แสดงผลหน้าเพจ
+  // ตัวช่วย render แถวกิจกรรม (ใช้ร่วมกันทุกหมวด)
   // =====================================================
+  const renderStatRow = (stat: ActivityStats, withDescription: boolean) => (
+    <div className="border-b border-gray-100 last:border-b-0 pb-4 last:pb-0">
+      <div className="flex items-center justify-between mb-2">
+        <div className="flex-1">
+          <p className="text-sm font-bold text-gray-800">{stat.activity.activity_name_th}</p>
+          {withDescription && stat.activity.description_th && (
+            <p className="text-xs text-gray-500 mt-0.5">{stat.activity.description_th}</p>
+          )}
+          <p className="text-xs text-gray-500 mt-1">
+            {stat.completedDays}/{stat.targetDays} วัน - {stat.percentage}%
+          </p>
+        </div>
+        <div className={`flex items-center gap-1 px-3 py-1.5 rounded-full border text-xs font-semibold ${getStatusColor(stat.status)}`}>
+          {getStatusIcon(stat.status)}
+          {stat.status}
+        </div>
+      </div>
+      <div className="h-2.5 bg-gray-200 rounded-full overflow-hidden">
+        <div
+          className={`h-full rounded-full bg-gradient-to-r ${getProgressBarColor(stat.percentage)} transition-all`}
+          style={{ width: `${Math.min(100, stat.percentage)}%` }}
+        />
+      </div>
+      {/* สถิติความหวาน */}
+      {stat.activity.activity_code === 'stop_sweet' && stat.sweetTypeCounts.length > 0 && (
+        <div className="mt-2">
+          <p className="text-xs text-gray-500 mb-1">กิน: </p>
+          <div className="flex flex-wrap gap-1">
+            {stat.sweetTypeCounts.map((item, idx) => (
+              <span key={idx} className="inline-flex items-center gap-1 bg-red-100 text-red-700 text-xs px-2 py-1 rounded-full">
+                {item.icon} {item.sweetType} {item.count} ครั้ง
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+      {/* น้ำหนัก / น้ำตาล ล่าสุด */}
+      {stat.activity.activity_code === 'record_weight_sugar' && (stat.latestWeight != null || stat.latestBloodSugar != null) && (
+        <div className="mt-2 flex gap-3 flex-wrap">
+          {stat.latestWeight != null && (
+            <div className="flex items-center gap-2 bg-purple-50 px-3 py-2 rounded-lg">
+              <span className="text-sm">⚖️</span>
+              <div>
+                <p className="text-[10px] text-gray-500">น้ำหนัก</p>
+                <p className="text-sm font-bold text-purple-700">{Number(stat.latestWeight).toFixed(1)} kg</p>
+              </div>
+            </div>
+          )}
+          {stat.latestBloodSugar != null && (
+            <div className="flex items-center gap-2 bg-red-50 px-3 py-2 rounded-lg">
+              <span className="text-sm">💉</span>
+              <div>
+                <p className="text-[10px] text-gray-500">น้ำตาล</p>
+                <p className="text-sm font-bold text-red-700">{Number(stat.latestBloodSugar).toFixed(0)} mg/dL</p>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  const renderSection = (title: string, emoji: string, headerBg: string, list: ActivityStats[]) => {
+    if (list.length === 0) return null;
+    return (
+      <div className="bg-white/80 backdrop-blur-sm rounded-2xl shadow-lg border border-white/50 overflow-hidden mb-4">
+        <div className={`flex items-center gap-2 px-4 py-3 ${headerBg}`}>
+          <span className="text-xl">{emoji}</span>
+          <h2 className="text-base font-bold text-gray-800">{title}</h2>
+        </div>
+        <div className="p-4 space-y-4">
+          {list.map((stat, idx) => (
+            <div key={stat.activity.id || idx}>{renderStatRow(stat, true)}</div>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 via-sky-100 to-cyan-50 pb-20">
       <StarBackground />
-
-      <div className="max-w-md mx-auto px-4 py-6">
-        
-        {/* =====================================================
-            Header - แสดงชื่อผู้ป่วย, PAM Level, Zone
-            ===================================================== */}
+      <div className="max-w-md mx-auto px-4 py-6 relative z-10">
+        {/* Header */}
         <div className="flex items-center justify-between mb-6">
           <div>
-            <h1 className="text-xl font-bold text-gray-800">
-              {profile?.full_name || 'ผู้ใช้'}
-            </h1>
-            
-            {/* ✅ แสดง PAM Level และ Zone (แก้ไขใหม่) */}
-            <div className="flex items-center gap-2 mt-1">
-              {/* PAM Level Badge */}
+            <h1 className="text-xl font-bold text-gray-800">{getPatientFullName()}</h1>
+            <div className="flex items-center gap-2 mt-1 flex-wrap">
               <span className={`px-2 py-1 rounded-full text-xs font-semibold ${
                 profile?.pam_level === 'L4' ? 'bg-green-100 text-green-700' :
                 profile?.pam_level === 'L3' ? 'bg-blue-100 text-blue-700' :
@@ -318,372 +346,30 @@ export default function ProgressPage() {
               }`}>
                 {profile?.pam_level || 'L2'}
               </span>
-              
-              {/* PAM Level Name */}
               <span className="text-sm font-semibold text-gray-700">
                 {getPamLevelName(profile?.pam_level || 'L2')}
               </span>
-              
-              {/* Champion Icon (เฉพาะ L4) */}
-              {profile?.pam_level === 'L4' && (
-                <Trophy className="w-4 h-4 text-yellow-600" />
-              )}
-              
-              {/* Step */}
+              {profile?.pam_level === 'L4' && <Trophy className="w-4 h-4 text-yellow-600" />}
               <span className="text-xs text-gray-500">•</span>
-              <span className="text-xs text-gray-600">
-                {profile?.current_step || 'Starter'}
-              </span>
+              <span className="text-xs text-gray-600">{profile?.current_step || 'Starter'}</span>
             </div>
           </div>
-          
-          <Image
-            src="/images/mascot-main.png"
-            alt="Mascot"
-            width={56}
-            height={56}
-            className="object-contain"
-          />
+          <Image src="/images/mascot-main.png" alt="Mascot" width={56} height={56} className="object-contain" />
         </div>
 
-        {/* =====================================================
-            L2/L3: กฎทอง 5 ข้อ
-            ===================================================== */}
-        {(profile?.pam_level === 'L2' || profile?.pam_level === 'L3') && (
-          <div className="space-y-3">
-            
-            {/* อาหาร Section */}
-            {foodStats.length > 0 && (
-              <div className="bg-white/80 backdrop-blur-sm rounded-2xl shadow-lg border border-white/50 overflow-hidden">
-                <div className="flex items-center gap-2 px-4 py-3 bg-[#ECFDF5]">
-                  <span className="text-xl">🍚</span>
-                  <h2 className="text-base font-bold text-gray-800">อาหาร</h2>
-                </div>
-                
-                <div className="p-4 space-y-4">
-                  {foodStats.map((stat, index) => (
-                    <div key={index} className="border-b border-gray-100 last:border-b-0 pb-4 last:pb-0">
-                      <div className="flex items-center justify-between mb-2">
-                        <div className="flex-1">
-                          <p className="text-sm font-bold text-gray-800">{stat.activity.activity_name_th}</p>
-                          {stat.activity.description_th && (
-                            <p className="text-xs text-gray-500 mt-0.5">{stat.activity.description_th}</p>
-                          )}
-                          <p className="text-xs text-gray-500 mt-1">
-                            {stat.completedDays}/{stat.targetDays} วัน - {stat.percentage}%
-                          </p>
-                        </div>
-                        <div className={`flex items-center gap-1 px-3 py-1.5 rounded-full border text-xs font-semibold ${getStatusColor(stat.status)}`}>
-                          {getStatusIcon(stat.status)}
-                          {stat.status}
-                        </div>
-                      </div>
+        {/* ✅ v3: ช่วงข้อมูลที่แสดง */}
+        <p className="text-[11px] text-gray-500 mb-3 text-center">
+          📅 ความคืบหน้า 7 วันล่าสุด · บันทึกแล้ว {new Set(records.map(r => r.record_date)).size} วัน
+        </p>
 
-                      <div className="h-2.5 bg-gray-200 rounded-full overflow-hidden">
-                        <div
-                          className={`h-full rounded-full bg-gradient-to-r ${getProgressBarColor(stat.percentage)} transition-all`}
-                          style={{ width: `${stat.percentage}%` }}
-                        />
-                      </div>
+        {renderSection('อาหาร', '🍚', 'bg-[#ECFDF5]', foodStats)}
+        {renderSection('ออกกำลังกาย', '🧘', 'bg-[#EFF6FF]', exerciseStats)}
+        {renderSection('วัดและบันทึก', '📊', 'bg-[#FDF4FF]', measurementStats)}
+        {renderSection('พักผ่อน', '🌙', 'bg-[#EDE9FE]', restStats)}
 
-                      {/* แสดงความหวาน */}
-                      {stat.activity.activity_code === 'stop_sweet' && stat.sweetTypeCounts && stat.sweetTypeCounts.length > 0 && (
-                        <div className="mt-2">
-                          <p className="text-xs text-gray-500 mb-1">กิน: </p>
-                          <div className="flex flex-wrap gap-1">
-                            {stat.sweetTypeCounts.map((item, idx) => (
-                              <span
-                                key={idx}
-                                className="inline-flex items-center gap-1 bg-red-100 text-red-700 text-xs px-2 py-1 rounded-full"
-                              >
-                                {item.icon} {item.sweetType} {item.count} ครั้ง
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* แสดงน้ำหนักและน้ำตาล */}
-                      {stat.activity.activity_code === 'record_weight_sugar' && (
-                        <div className="mt-2 flex gap-3">
-                          {stat.latestWeight && (
-                            <div className="flex items-center gap-2 bg-purple-50 px-3 py-2 rounded-lg">
-                              <span className="text-sm">⚖️</span>
-                              <div>
-                                <p className="text-[10px] text-gray-500">น้ำหนัก</p>
-                                <p className="text-sm font-bold text-purple-700">{stat.latestWeight.toFixed(1)} kg</p>
-                              </div>
-                            </div>
-                          )}
-                          {stat.latestBloodSugar && (
-                            <div className="flex items-center gap-2 bg-red-50 px-3 py-2 rounded-lg">
-                              <span className="text-sm">💉</span>
-                              <div>
-                                <p className="text-[10px] text-gray-500">น้ำตาล</p>
-                                <p className="text-sm font-bold text-red-700">{stat.latestBloodSugar.toFixed(0)} mg/dL</p>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* ออกกำลังกาย Section */}
-            {exerciseStats.length > 0 && (
-              <div className="bg-white/80 backdrop-blur-sm rounded-2xl shadow-lg border border-white/50 overflow-hidden">
-                <div className="flex items-center gap-2 px-4 py-3 bg-[#EFF6FF]">
-                  <span className="text-xl">🧘</span>
-                  <h2 className="text-base font-bold text-gray-800">ออกกำลังกาย</h2>
-                </div>
-                
-                <div className="p-4 space-y-4">
-                  {exerciseStats.map((stat, index) => (
-                    <div key={index} className="border-b border-gray-100 last:border-b-0 pb-4 last:pb-0">
-                      <div className="flex items-center justify-between mb-2">
-                        <div className="flex-1">
-                          <p className="text-sm font-bold text-gray-800">{stat.activity.activity_name_th}</p>
-                          {stat.activity.description_th && (
-                            <p className="text-xs text-gray-500 mt-0.5">{stat.activity.description_th}</p>
-                          )}
-                          <p className="text-xs text-gray-500 mt-1">
-                            {stat.completedDays}/{stat.targetDays} วัน - {stat.percentage}%
-                          </p>
-                        </div>
-                        <div className={`flex items-center gap-1 px-3 py-1.5 rounded-full border text-xs font-semibold ${getStatusColor(stat.status)}`}>
-                          {getStatusIcon(stat.status)}
-                          {stat.status}
-                        </div>
-                      </div>
-
-                      <div className="h-2.5 bg-gray-200 rounded-full overflow-hidden">
-                        <div
-                          className={`h-full rounded-full bg-gradient-to-r ${getProgressBarColor(stat.percentage)} transition-all`}
-                          style={{ width: `${stat.percentage}%` }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* วัดและบันทึก Section */}
-            {measurementStats.length > 0 && (
-              <div className="bg-white/80 backdrop-blur-sm rounded-2xl shadow-lg border border-white/50 overflow-hidden">
-                <div className="flex items-center gap-2 px-4 py-3 bg-[#FDF4FF]">
-                  <span className="text-xl">📊</span>
-                  <h2 className="text-base font-bold text-gray-800">วัดและบันทึก</h2>
-                </div>
-                
-                <div className="p-4 space-y-4">
-                  {measurementStats.map((stat, index) => (
-                    <div key={index} className="border-b border-gray-100 last:border-b-0 pb-4 last:pb-0">
-                      <div className="flex items-center justify-between mb-2">
-                        <div className="flex-1">
-                          <p className="text-sm font-bold text-gray-800">{stat.activity.activity_name_th}</p>
-                          <p className="text-xs text-gray-500 mt-1">
-                            {stat.completedDays}/{stat.targetDays} วัน - {stat.percentage}%
-                          </p>
-                        </div>
-                        <div className={`flex items-center gap-1 px-3 py-1.5 rounded-full border text-xs font-semibold ${getStatusColor(stat.status)}`}>
-                          {getStatusIcon(stat.status)}
-                          {stat.status}
-                        </div>
-                      </div>
-
-                      <div className="h-2.5 bg-gray-200 rounded-full overflow-hidden">
-                        <div
-                          className={`h-full rounded-full bg-gradient-to-r ${getProgressBarColor(stat.percentage)} transition-all`}
-                          style={{ width: `${stat.percentage}%` }}
-                        />
-                      </div>
-
-                      {stat.activity.activity_code === 'record_weight_sugar' && (
-                        <div className="mt-2 flex gap-3">
-                          {stat.latestWeight && (
-                            <div className="flex items-center gap-2 bg-purple-50 px-3 py-2 rounded-lg">
-                              <span className="text-sm">⚖️</span>
-                              <div>
-                                <p className="text-[10px] text-gray-500">น้ำหนัก</p>
-                                <p className="text-sm font-bold text-purple-700">{stat.latestWeight.toFixed(1)} kg</p>
-                              </div>
-                            </div>
-                          )}
-                          {stat.latestBloodSugar && (
-                            <div className="flex items-center gap-2 bg-red-50 px-3 py-2 rounded-lg">
-                              <span className="text-sm">💉</span>
-                              <div>
-                                <p className="text-[10px] text-gray-500">น้ำตาล</p>
-                                <p className="text-sm font-bold text-red-700">{stat.latestBloodSugar.toFixed(0)} mg/dL</p>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* พักผ่อน Section */}
-            {restStats.length > 0 && (
-              <div className="bg-white/80 backdrop-blur-sm rounded-2xl shadow-lg border border-white/50 overflow-hidden">
-                <div className="flex items-center gap-2 px-4 py-3 bg-[#EDE9FE]">
-                  <span className="text-xl">🌙</span>
-                  <h2 className="text-base font-bold text-gray-800">พักผ่อน</h2>
-                </div>
-                
-                <div className="p-4">
-                  {restStats.map((stat, index) => (
-                    <div key={index}>
-                      <div className="flex items-center justify-between mb-2">
-                        <div className="flex-1">
-                          <p className="text-sm font-bold text-gray-800">{stat.activity.activity_name_th}</p>
-                          <p className="text-xs text-gray-500 mt-1">
-                            {stat.completedDays}/{stat.targetDays} วัน - {stat.percentage}%
-                          </p>
-                        </div>
-                        <div className={`flex items-center gap-1 px-3 py-1.5 rounded-full border text-xs font-semibold ${getStatusColor(stat.status)}`}>
-                          {getStatusIcon(stat.status)}
-                          {stat.status}
-                        </div>
-                      </div>
-
-                      <div className="h-2.5 bg-gray-200 rounded-full overflow-hidden">
-                        <div
-                          className={`h-full rounded-full bg-gradient-to-r ${getProgressBarColor(stat.percentage)} transition-all`}
-                          style={{ width: `${stat.percentage}%` }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* =====================================================
-            L4: แชมป์ 8 กิจกรรม
-            ===================================================== */}
-        {profile?.pam_level === 'L4' && (
-          <div className="space-y-3">
-            
-            {/* อาหาร Section (3 ข้อ) */}
-            {foodStats.length > 0 && (
-              <div className="bg-white/80 backdrop-blur-sm rounded-2xl shadow-lg border border-white/50 overflow-hidden">
-                <div className="flex items-center gap-2 px-4 py-3 bg-[#ECFDF5]">
-                  <span className="text-xl">🍚</span>
-                  <h2 className="text-base font-bold text-gray-800">อาหาร</h2>
-                </div>
-                
-                <div className="p-4 space-y-4">
-                  {foodStats.map((stat, idx) => (
-                    <div key={idx} className="border-b border-gray-100 last:border-b-0 pb-4 last:pb-0">
-                      <div className="flex items-center justify-between mb-2">
-                        <div className="flex-1">
-                          <div className="flex items-center gap-2 mb-1">
-                            <CheckCircle className="w-4 h-4 text-green-600" />
-                            <p className="text-sm font-semibold text-gray-800">{stat.activity.activity_name_th}</p>
-                          </div>
-                          {stat.activity.description_th && (
-                            <p className="text-xs text-gray-500 mb-1">{stat.activity.description_th}</p>
-                          )}
-                          <p className="text-xs text-gray-500 mb-2">
-                            {stat.completedDays}/{stat.targetDays} วัน - {stat.percentage}%
-                          </p>
-                          <div className="h-2.5 bg-gray-200 rounded-full overflow-hidden">
-                            <div
-                              className={`h-full rounded-full bg-gradient-to-r ${getProgressBarColor(stat.percentage)}`}
-                              style={{ width: `${stat.percentage}%` }}
-                            />
-                          </div>
-                        </div>
-                        <div className={`px-3 py-1.5 rounded-full border text-xs font-semibold ${getStatusColor(stat.status)}`}>
-                          {stat.status}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* ออกกำลังกาย Section (4 ข้อ) */}
-            {exerciseStats.length > 0 && (
-              <div className="bg-white/80 backdrop-blur-sm rounded-2xl shadow-lg border border-white/50 overflow-hidden">
-                <div className="flex items-center gap-2 px-4 py-3 bg-[#EFF6FF]">
-                  <span className="text-xl">🧘</span>
-                  <h2 className="text-base font-bold text-gray-800">ออกกำลังกาย</h2>
-                </div>
-                
-                <div className="p-4 space-y-4">
-                  {exerciseStats.map((stat, idx) => (
-                    <div key={idx} className="border-b border-gray-100 last:border-b-0 pb-4 last:pb-0">
-                      <div className="flex items-start justify-between mb-2">
-                        <div className="flex-1">
-                          <p className="text-sm font-semibold text-gray-800 mb-1">{stat.activity.activity_name_th}</p>
-                          {stat.activity.description_th && (
-                            <p className="text-xs text-gray-500 mb-1">{stat.activity.description_th}</p>
-                          )}
-                          <p className="text-xs text-gray-500 mb-2">
-                            {stat.completedDays}/{stat.targetDays} วัน - {stat.percentage}%
-                          </p>
-                          <div className="h-2.5 bg-gray-200 rounded-full overflow-hidden">
-                            <div
-                              className={`h-full rounded-full bg-gradient-to-r ${getProgressBarColor(stat.percentage)}`}
-                              style={{ width: `${stat.percentage}%` }}
-                            />
-                          </div>
-                        </div>
-                        <div className={`px-3 py-1.5 rounded-full border text-xs font-semibold ${getStatusColor(stat.status)}`}>
-                          {stat.status}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* นอนหลับ Section (1 ข้อ) */}
-            {restStats.length > 0 && (
-              <div className="bg-white/80 backdrop-blur-sm rounded-2xl shadow-lg border border-white/50 overflow-hidden">
-                <div className="flex items-center gap-2 px-4 py-3 bg-[#EDE9FE]">
-                  <span className="text-xl">🌙</span>
-                  <h2 className="text-base font-bold text-gray-800">พักผ่อน</h2>
-                </div>
-                
-                <div className="p-4">
-                  {restStats.map((stat, idx) => (
-                    <div key={idx}>
-                      <div className="flex items-center justify-between mb-2">
-                        <div className="flex-1">
-                          <p className="text-sm font-bold text-gray-800">นอนหลับเพียงพอ</p>
-                          <p className="text-xs text-gray-500 mt-1">
-                            {stat.completedDays}/{stat.targetDays} วัน - {stat.percentage}%
-                          </p>
-                        </div>
-                        <div className={`px-3 py-1.5 rounded-full border text-xs font-semibold ${getStatusColor(stat.status)}`}>
-                          {stat.status === 'เก่ง' ? 'ยอดเยี่ยม!' : stat.status}
-                        </div>
-                      </div>
-                      <div className="h-2.5 bg-gray-200 rounded-full overflow-hidden">
-                        <div
-                          className={`h-full rounded-full bg-gradient-to-r ${getProgressBarColor(stat.percentage)}`}
-                          style={{ width: `${stat.percentage}%` }}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
+        {activityStats.length === 0 && (
+          <div className="bg-white/80 rounded-2xl shadow-lg border border-white/50 p-8 text-center text-gray-500">
+            <p>ยังไม่มีกิจกรรมให้แสดง</p>
           </div>
         )}
       </div>

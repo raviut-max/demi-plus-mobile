@@ -1,30 +1,15 @@
-// =====================================================
-// ไฟล์: app/profile/page.tsx
-// หน้าโปรไฟล์ผู้ป่วย (Profile Page)
-// =====================================================
-// ฟีเจอร์:
-// - แสดงชื่อผู้ป่วยชัดเจนด้านบน
-// - แสดง PAM Level พร้อมชื่อไทย
-// - แสดงข้อมูลสุขภาพครบถ้วน
-// =====================================================
-
+// app/profile/page.tsx
+// ✅ v2 — 30 ธ.ค. 2569: ใช้ API route แทน getProfile (ข้าม RLS)
+//    - โหลด profile ผ่าน /api/mobile/data (service role)
+//    - คง UI เดิมครบ: PAM badge, ข้อมูลพื้นฐาน, ผลการประเมิน, logout
 'use client';
-
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { checkSession, getProfile, logout } from '@/lib/supabase/queries';
+import { checkSession, logout } from '@/lib/supabase/queries';
 import { StarBackground } from '@/components/star-background';
 import Image from 'next/image';
 import {
-  Calendar,
-  User,
-  Scale,
-  Ruler,
-  Activity,
-  Heart,
-  Target,
-  LogOut,
-  Trophy
+  Calendar, User, Scale, Ruler, Activity, Heart, Target, LogOut, Trophy
 } from 'lucide-react';
 
 export default function ProfilePage() {
@@ -43,16 +28,19 @@ export default function ProfilePage() {
     fetchData(userData);
   }, [router]);
 
-  // ✅ แก้ไข: รับ userData และแสดง logging
+  // ✅ v2: ใช้ API route (service role) แทน getProfile ที่โดน RLS บล็อก
   const fetchData = async (userData: any) => {
     try {
       console.log('📊 Fetching profile for user:', userData.id);
-      
-      const profileData = await getProfile(userData.id);
-      
+      const res = await fetch(`/api/mobile/data?userId=${userData.id}`);
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        console.error('❌ [profile] API error:', json.error);
+        return;
+      }
+      const profileData = json.profile;
       console.log('✅ Profile loaded:', profileData);
       console.log('📋 Patient name:', profileData?.first_name, profileData?.last_name);
-      
       setProfile(profileData);
     } catch (error) {
       console.error('❌ Error fetching data:', error);
@@ -66,15 +54,12 @@ export default function ProfilePage() {
     router.push('/login');
   };
 
-  // คำนวณอายุ
   const calculateAge = (birthDate: string) => {
     if (!birthDate) return '-';
     try {
       const today = new Date();
       let birth: Date;
-      
       const birthYear = parseInt(birthDate.split('-')[0]);
-      
       if (birthYear > 2500) {
         const thaiYear = birthYear - 543;
         const thaiDate = birthDate.replace(`${birthYear}`, `${thaiYear}`);
@@ -82,18 +67,15 @@ export default function ProfilePage() {
       } else {
         birth = new Date(birthDate);
       }
-      
       if (isNaN(birth.getTime())) {
         console.error('Invalid birth date:', birthDate);
         return '-';
       }
-      
       let age = today.getFullYear() - birth.getFullYear();
       const monthDiff = today.getMonth() - birth.getMonth();
       if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < birth.getDate())) {
         age--;
       }
-      
       return age > 0 && age < 150 ? age : '-';
     } catch (error) {
       console.error('Error calculating age:', error);
@@ -101,7 +83,6 @@ export default function ProfilePage() {
     }
   };
 
-  // แปลง gender
   const getGenderThai = (gender: string) => {
     if (!gender) return '-';
     if (gender === 'male') return 'ชาย';
@@ -109,14 +90,12 @@ export default function ProfilePage() {
     return 'อื่นๆ';
   };
 
-  // คำนวณ BMI
   const calculateBMI = (weight: number, height: number) => {
     if (!weight || !height) return '-';
     const heightInMeters = height / 100;
     return (weight / (heightInMeters * heightInMeters)).toFixed(1);
   };
 
-  // ✅ แสดงชื่อ Level ตาม PAM Level
   const getPAMLevelName = (pamLevel: string) => {
     switch (pamLevel) {
       case 'L4':
@@ -130,21 +109,14 @@ export default function ProfilePage() {
     }
   };
 
-  // ✅ ฟังก์ชันแสดงชื่อผู้ป่วยเต็ม
   const getPatientFullName = () => {
     if (!profile) return 'กำลังโหลด...';
-    
-    // ✅ ลองใช้ first_name + last_name ก่อน
     if (profile.first_name && profile.last_name) {
       return `${profile.first_name} ${profile.last_name}`;
     }
-    
-    // ✅ ถ้าไม่มี ให้ใช้ full_name
     if (profile.full_name) {
       return profile.full_name;
     }
-    
-    // ✅ ถ้าไม่มีอะไรเลย ให้ใช้ HN
     return profile.hospital_number || 'ผู้ใช้';
   };
 
@@ -156,7 +128,6 @@ export default function ProfilePage() {
     );
   }
 
-  // ข้อมูลจาก Database
   const age = calculateAge(profile?.birth_date);
   const gender = getGenderThai(profile?.gender);
   const weight = profile?.current_weight || 75.5;
@@ -168,12 +139,8 @@ export default function ProfilePage() {
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 via-sky-100 to-cyan-50 pb-20">
       <StarBackground />
-
-      <div className="max-w-md mx-auto px-4 py-6">
-        
-        {/* =====================================================
-            Header - แสดงชื่อผู้ป่วยชัดเจน
-            ===================================================== */}
+      <div className="max-w-md mx-auto px-4 py-6 relative z-10">
+        {/* Header */}
         <div className="flex items-center gap-3 mb-6">
           <Image
             src="/images/mascot-main.png"
@@ -183,20 +150,16 @@ export default function ProfilePage() {
             className="object-contain"
           />
           <div className="flex-1">
-            {/* ✅ ชื่อผู้ป่วย - ตัวใหญ่ชัดเจน */}
             <h1 className="text-2xl font-bold text-purple-800">
               {getPatientFullName()}
             </h1>
-            {/* ✅ HN - เล็กกว่า */}
             <p className="text-sm text-purple-600">
               HN: {profile?.hospital_number || 'HN-001'}
             </p>
           </div>
         </div>
 
-        {/* =====================================================
-            PAM Level Badge - แสดงชัดเจนด้านบน
-            ===================================================== */}
+        {/* PAM Level Badge */}
         <div className={`mb-4 p-4 rounded-2xl border-2 ${
           profile?.pam_level === 'L4' ? 'bg-green-100 text-green-700 border-green-300' :
           profile?.pam_level === 'L3' ? 'bg-blue-100 text-blue-700 border-blue-300' :
@@ -207,18 +170,15 @@ export default function ProfilePage() {
             <div className="flex items-center gap-3">
               <Trophy className="w-8 h-8" />
               <div>
-                {/* ✅ PAM Level Code */}
                 <p className="text-2xl font-bold">
                   {profile?.pam_level || 'L2'}
                 </p>
-                {/* ✅ PAM Level Name */}
                 <p className="text-sm font-semibold">
                   {pamLevelName.thai} ({pamLevelName.en})
                 </p>
               </div>
             </div>
             <div className="text-right">
-              {/* ✅ PAM Score */}
               <p className="text-lg font-bold">
                 {profile?.pam_score || 0}/20
               </p>
@@ -229,9 +189,7 @@ export default function ProfilePage() {
           </div>
         </div>
 
-        {/* =====================================================
-            ข้อมูลพื้นฐาน Card
-            ===================================================== */}
+        {/* ข้อมูลพื้นฐาน Card */}
         <div className="bg-white/90 backdrop-blur-sm rounded-3xl shadow-xl border-2 border-purple-200 overflow-hidden mb-4">
           <div className="bg-gradient-to-r from-purple-400 to-pink-400 px-4 py-3">
             <div className="flex items-center justify-center gap-2">
@@ -240,9 +198,7 @@ export default function ProfilePage() {
               <span className="text-2xl">✨</span>
             </div>
           </div>
-          
           <div className="p-4 space-y-3">
-            {/* อายุ */}
             <div className="flex items-center gap-3">
               <div className="w-8 h-8 bg-red-100 rounded-full flex items-center justify-center">
                 <Calendar className="w-5 h-5 text-red-600" />
@@ -252,8 +208,6 @@ export default function ProfilePage() {
                 <p className="text-base font-bold text-gray-800">{age} ปี</p>
               </div>
             </div>
-
-            {/* เพศ */}
             <div className="flex items-center gap-3">
               <div className="w-8 h-8 bg-blue-100 rounded-full flex items-center justify-center">
                 <User className="w-5 h-5 text-blue-600" />
@@ -263,8 +217,6 @@ export default function ProfilePage() {
                 <p className="text-base font-bold text-gray-800">{gender}</p>
               </div>
             </div>
-
-            {/* น้ำหนัก */}
             <div className="flex items-center gap-3">
               <div className="w-8 h-8 bg-blue-100 rounded-full flex items-center justify-center">
                 <Scale className="w-5 h-5 text-blue-600" />
@@ -274,8 +226,6 @@ export default function ProfilePage() {
                 <p className="text-base font-bold text-gray-800">{weight} kg</p>
               </div>
             </div>
-
-            {/* ส่วนสูง */}
             <div className="flex items-center gap-3">
               <div className="w-8 h-8 bg-blue-100 rounded-full flex items-center justify-center">
                 <Ruler className="w-5 h-5 text-blue-600" />
@@ -285,8 +235,6 @@ export default function ProfilePage() {
                 <p className="text-base font-bold text-gray-800">{height} cm</p>
               </div>
             </div>
-
-            {/* BMI */}
             <div className="flex items-center gap-3">
               <div className="w-8 h-8 bg-green-100 rounded-full flex items-center justify-center">
                 <Activity className="w-5 h-5 text-green-600" />
@@ -296,8 +244,6 @@ export default function ProfilePage() {
                 <p className="text-base font-bold text-gray-800">{bmi}</p>
               </div>
             </div>
-
-            {/* รอบเอว */}
             <div className="flex items-center gap-3">
               <div className="w-8 h-8 bg-yellow-100 rounded-full flex items-center justify-center">
                 <Target className="w-5 h-5 text-yellow-600" />
@@ -310,9 +256,7 @@ export default function ProfilePage() {
           </div>
         </div>
 
-        {/* =====================================================
-            ผลการประเมิน Card
-            ===================================================== */}
+        {/* ผลการประเมิน Card */}
         <div className="bg-white/90 backdrop-blur-sm rounded-3xl shadow-xl border-2 border-yellow-200 overflow-hidden mb-4">
           <div className="bg-gradient-to-r from-yellow-400 to-orange-400 px-4 py-3">
             <div className="flex items-center justify-center gap-2">
@@ -321,9 +265,7 @@ export default function ProfilePage() {
               <span className="text-2xl">✨</span>
             </div>
           </div>
-          
           <div className="p-4 space-y-3">
-            {/* PAM Level */}
             <div className="flex items-center gap-3">
               <div className="w-8 h-8 bg-green-100 rounded-full flex items-center justify-center">
                 <Trophy className="w-5 h-5 text-green-600" />
@@ -338,8 +280,6 @@ export default function ProfilePage() {
                 </p>
               </div>
             </div>
-
-            {/* PROMs Zone */}
             <div className="flex items-center gap-3">
               <div className="w-8 h-8 bg-red-100 rounded-full flex items-center justify-center">
                 <Heart className="w-5 h-5 text-red-600" />
@@ -351,8 +291,6 @@ export default function ProfilePage() {
                 </p>
               </div>
             </div>
-
-            {/* Confidence */}
             <div className="flex items-center gap-3">
               <div className="w-8 h-8 bg-blue-100 rounded-full flex items-center justify-center">
                 <Target className="w-5 h-5 text-blue-600" />
@@ -362,19 +300,15 @@ export default function ProfilePage() {
                 <p className="text-base font-bold text-gray-800">8/10 ✅ ดี</p>
               </div>
             </div>
-
-            {/* Quote */}
             <div className="bg-green-50 rounded-xl p-3 text-center">
               <p className="text-sm text-green-700 font-semibold">
-                "มั่นใจมาก! วันนี้ทำได้แน่นอน"
+                &quot;มั่นใจมาก! วันนี้ทำได้แน่นอน&quot;
               </p>
             </div>
           </div>
         </div>
 
-        {/* =====================================================
-            Logout Button
-            ===================================================== */}
+        {/* Logout Button */}
         <button
           onClick={handleLogout}
           className="w-full flex items-center justify-center gap-2 py-4 bg-gradient-to-r from-red-500 to-pink-600 text-white font-bold rounded-2xl hover:from-red-600 hover:to-pink-700 transition-all shadow-lg"
